@@ -51,6 +51,7 @@ async def lifespan(application: FastAPI):
             client.close()
 from app.routers import (
     audit_logs,
+    ai_manager,
     auth,
     business,
     categories,
@@ -111,6 +112,7 @@ app.include_router(expenses.router)
 app.include_router(audit_logs.router)
 app.include_router(dashboard.router)
 app.include_router(reports.router)
+app.include_router(ai_manager.router)
 
 
 @app.get("/health", tags=["Health"])

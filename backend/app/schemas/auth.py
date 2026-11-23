@@ -66,6 +66,7 @@ class UserRead(BaseModel):
     is_active: bool
     is_activated: bool = True
     must_change_password: bool = False
+    ai_access_enabled: bool = False
     last_login_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

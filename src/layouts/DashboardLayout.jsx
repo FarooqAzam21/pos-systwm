@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { Bell, Boxes, ChartNoAxesColumn, ChevronDown, CircleDollarSign, ClipboardList, CreditCard, LayoutDashboard, Menu, PanelLeftClose, RotateCcw, Settings as SettingsIcon, ShieldCheck, ShoppingCart, Truck, Users, Wallet, X } from 'lucide-react'
+import { Sparkles } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { useToast } from '../context/useToast'
 import { businessService } from '../services/businessService'
@@ -25,6 +26,7 @@ const links = [
   { label: 'Expenses', to: '/expenses', icon: Wallet },
   { label: 'Payments', to: '/payments', icon: CreditCard },
   { label: 'Reports', to: '/reports', icon: ChartNoAxesColumn },
+  { label: 'AI Manager', to: '/ai-manager', icon: Sparkles },
   { label: 'Settings', to: '/settings', icon: SettingsIcon },
   { label: 'Staff management', to: '/users', icon: Users },
   { label: 'Audit logs', to: '/audit-logs', icon: ShieldCheck },
@@ -55,6 +57,7 @@ export default function DashboardLayout() {
     if (['Purchases', 'Suppliers', 'Inventory'].includes(label)) return isInventoryManager
     if (['Expenses', 'Payments', 'Returns', 'Reports'].includes(label)) return isAdmin
     if (label === 'Staff management' || label === 'Audit logs') return isOwner
+    if (label === 'AI Manager') return isOwner || user?.ai_access_enabled
     return true
   })
   const initials = user?.name?.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase() || 'U'

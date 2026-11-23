@@ -5,6 +5,7 @@ import { getApiErrorMessage } from '../services/api'
 import { userService } from '../services/userService'
 import PasswordRequirements, { isStrongPassword } from '../components/PasswordRequirements'
 import StaffActivationPanel from '../components/StaffActivationPanel'
+import { aiManagerService } from '../services/aiManagerService'
 
 const roles = ['Cashier', 'Inventory Manager', 'Manager']
 const emptyForm = { name: '', email: '', password: '', role: 'Cashier', is_active: true }
@@ -64,6 +65,11 @@ export default function Users() {
     catch (requestError) { notify(getApiErrorMessage(requestError), 'error') }
   }
 
+  async function toggleAiAccess(account) {
+    try { await aiManagerService.setAccess(account.id, !account.ai_access_enabled); notify(`AI Manager ${account.ai_access_enabled ? 'disabled' : 'enabled'} for ${account.name}.`); await refreshStaff() }
+    catch (requestError) { notify(getApiErrorMessage(requestError), 'error') }
+  }
+
   async function submit(event) {
     event.preventDefault()
     if (!editing && !isStrongPassword(form.password, 12)) {
@@ -119,12 +125,12 @@ export default function Users() {
       <section className="panel commerce-panel">
         <div className="panel-heading"><div><h2>Workspace users</h2><p>{users.length} accounts</p></div></div>
         <div className="table-toolbar"><label className="search-input"><Search size={16} /><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder="Search name, email, role, or status" aria-label="Search users" /></label></div>
-        <div className="data-table"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead>
+        <div className="data-table"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>AI Manager</th><th>Last login</th><th>Actions</th></tr></thead>
           <tbody>{loading
-            ? <tr><td colSpan="6" className="empty-cell">Loading users…</td></tr>
+            ? <tr><td colSpan="7" className="empty-cell">Loading users…</td></tr>
             : filteredUsers.length === 0
-              ? <tr><td colSpan="6" className="empty-cell"><UsersIcon size={18} />No users found.</td></tr>
-              : pageUsers.map((account) => <tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td>{account.role}</td><td><span className={`status-pill ${account.is_active ? 'status-paid' : 'status-unpaid'}`}>{account.is_active ? (account.is_activated ? 'Active' : 'Awaiting activation') : 'Inactive'}</span></td><td>{account.last_login_at ? new Date(account.last_login_at).toLocaleString() : 'Never'}</td><td className="table-actions">{account.role !== 'Owner' && <><button type="button" className="icon-button table-action" aria-label={`Edit ${account.name}`} onClick={() => openForm(account)}><PencilLine size={15} /></button><button type="button" className="ghost-button small" onClick={() => resetPassword(account)}>Reset password</button><button type="button" className="ghost-button small" onClick={() => revokeSessions(account)}>Revoke sessions</button></>}</td></tr>)}
+              ? <tr><td colSpan="7" className="empty-cell"><UsersIcon size={18} />No users found.</td></tr>
+              : pageUsers.map((account) => <tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td>{account.role}</td><td><span className={`status-pill ${account.is_active ? 'status-paid' : 'status-unpaid'}`}>{account.is_active ? (account.is_activated ? 'Active' : 'Awaiting activation') : 'Inactive'}</span></td><td>{account.role !== 'Owner' && <button type="button" className="ghost-button small" onClick={() => toggleAiAccess(account)}>{account.ai_access_enabled ? 'Revoke access' : 'Grant access'}</button>}</td><td>{account.last_login_at ? new Date(account.last_login_at).toLocaleString() : 'Never'}</td><td className="table-actions">{account.role !== 'Owner' && <><button type="button" className="icon-button table-action" aria-label={`Edit ${account.name}`} onClick={() => openForm(account)}><PencilLine size={15} /></button><button type="button" className="ghost-button small" onClick={() => resetPassword(account)}>Reset password</button><button type="button" className="ghost-button small" onClick={() => revokeSessions(account)}>Revoke sessions</button></>}</td></tr>)}
           </tbody>
         </table></div>
         {filteredUsers.length > pageSize && <div className="pagination-row"><button className="ghost-button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button><span>Page {page} of {pageCount} · {filteredUsers.length} users</span><button className="ghost-button" disabled={page >= pageCount} onClick={() => setPage((value) => value + 1)}>Next</button></div>}

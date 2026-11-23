@@ -29,6 +29,7 @@ import Expenses from './pages/Expenses'
 import Reports from './pages/Reports'
 import AuditLogs from './pages/AuditLogs'
 import Users from './pages/Users'
+import AIManager from './pages/AIManager'
 import { ProtectedRoute, PublicRoute, RoleGuard } from './routes/RouteGuards'
 import { useAuth } from './context/useAuth'
 import './App.css'
@@ -95,6 +96,7 @@ function App() {
                   <Route path="users" element={<Users />} />
                   <Route path="audit-logs" element={<AuditLogs />} />
                 </Route>
+                <Route path="ai-manager" element={<AIManager />} />
                 <Route path="*" element={<WorkspaceHomeRedirect />} />
               </Route>
             </Route>

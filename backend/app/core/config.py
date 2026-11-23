@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     reports_cache_ttl_seconds: int = 60
     catalog_cache_ttl_seconds: int = 60
     settings_cache_ttl_seconds: int = 600
+    ai_provider: str = "openai"
+    ai_api_key: str | None = None
+    ai_model: str | None = None
+    ai_request_timeout: float = 20
+    ai_max_output_tokens: int = 500
 
     model_config = SettingsConfigDict(
         env_file=".env",

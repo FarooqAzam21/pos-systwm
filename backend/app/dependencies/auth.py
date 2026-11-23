@@ -33,6 +33,7 @@ class Permission(StrEnum):
     BUSINESS_MANAGE = "business_manage"
     STAFF_MANAGE = "staff_manage"
     AUDIT_READ = "audit_read"
+    AI_ACCESS = "ai_access"
 
 
 # Explicit allow list; permissions not listed here are denied by default.
@@ -109,3 +110,13 @@ def require_permission(permission: Permission):
                                 detail="You do not have permission to perform this action")
         return user
     return permission_dependency
+
+
+def require_ai_access(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+    # Owner access is implicit. Staff require an explicit owner grant and retain
+    # all existing role permissions; AI access never elevates their privileges.
+    if user.role != UserRole.OWNER and not user.ai_access_enabled:
+        record_audit(db, user.business_id, user.id, "permission_denied", "permission", "ai_access", "AI Manager access denied")
+        db.commit()
+        raise HTTPException(status_code=403, detail="AI Manager access is not enabled for this account")
+    return user

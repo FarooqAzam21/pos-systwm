@@ -189,6 +189,24 @@ If the service's working directory is the repository root instead, use `cd backe
 
 The new `0009_staff_activation_rbac` migration is additive: existing accounts are marked activated and do not have their role or password changed. It adds session-version and activation fields and a private `activation_requests` table with row-level security enabled and direct Supabase API roles revoked. Verify the migration revision with `alembic current` after applying it. No Redis environment variable is required for authorization; cache contents are never used to grant permissions. No OTP email provider is configured, so the owner-assisted delivery workflow is an explicit operational requirement.
 
+## Orvion AI Manager
+
+Apply the `0010_ai_manager` migration (`cd backend; alembic upgrade head`) before deploying the updated backend. It adds staff AI access flags and private per-user conversations. Owners have access by default; staff require an owner grant in **Staff management**. AI permission does not add role permissions: cashiers still cannot request financial analytics, and inventory roles remain scoped to inventory data. Conversation read/delete endpoints are scoped to both the authenticated user and workspace.
+
+Set these backend-only Render variables to enable generated natural-language explanations:
+
+```text
+AI_PROVIDER=openai
+AI_API_KEY=<secret>
+AI_MODEL=<provider model id>
+AI_REQUEST_TIMEOUT=20
+AI_MAX_OUTPUT_TOKENS=500
+```
+
+The key must never be set in Vercel. With key/model unset, predefined analytics still run and the frontend identifies that AI explanations are not configured. The implementation uses a controlled analytics catalog and never accepts model-generated SQL. Available queries currently cover sales summary, expense-by-category summary, current inventory/low stock, top products, and category performance. Charts currently support category/product/expense bar comparisons. English plus basic Urdu and Roman Urdu phrases are recognized; configured provider output is instructed to reply in the question language. Profit is gross profit based on recorded sale-line cost snapshots, less return COGS; operating expense totals are shown separately. Inventory valuation uses current product costs and is an estimate.
+
+Deployment sequence on Render: set the backend variables, run `alembic upgrade head`, then deploy the API. Vercel needs no AI secrets and uses the existing `VITE_API_URL`. No provider/model is hardcoded. AI conversations are stored in PostgreSQL until the user deletes them; each conversation is capped to the newest 80 messages and the list to 50 conversations.
+
 ## Optional Redis caching
 
 The API can run without Redis. Set `REDIS_URL` on the backend to enable the shared Redis-compatible cache; PostgreSQL remains authoritative for all business data. Cached reads currently cover dashboard overview, report summaries and paginated reports, the category list, and business settings. Dashboard TTL is 30 seconds, reports and categories 60 seconds, and business settings 10 minutes (each cache entry receives up to 10% TTL jitter). Product and inventory quantities, transactions, payment balances, customers, and suppliers are intentionally not cached.

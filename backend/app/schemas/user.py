@@ -53,6 +53,7 @@ class StaffRead(BaseModel):
     is_activated: bool
     must_change_password: bool
     last_login_at: datetime | None
+    ai_access_enabled: bool = False
 
 
 class TemporaryPasswordRead(BaseModel):

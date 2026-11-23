@@ -28,6 +28,7 @@ def _staff_read(account: User) -> StaffRead:
                      role=account.role.value, is_active=account.is_active,
                      is_activated=account.is_activated,
                      must_change_password=account.must_change_password,
+                     ai_access_enabled=account.ai_access_enabled,
                      last_login_at=account.last_login_at)
 
 

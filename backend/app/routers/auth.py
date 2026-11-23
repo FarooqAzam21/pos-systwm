@@ -30,6 +30,7 @@ def token_response(user: User) -> TokenResponse:
             business_id=str(user.business_id), business_name=user.business.business_name,
             is_active=user.is_active, is_activated=user.is_activated,
             must_change_password=user.must_change_password, last_login_at=user.last_login_at,
+            ai_access_enabled=user.ai_access_enabled,
         ),
     )
 
