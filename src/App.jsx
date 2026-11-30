@@ -23,6 +23,7 @@ import PurchaseNew from './pages/PurchaseNew'
 import PurchaseDetails from './pages/PurchaseDetails'
 import Customers from './pages/Customers'
 import CustomerDetails from './pages/CustomerDetails'
+import PartyLedger from './pages/PartyLedger'
 import Payments from './pages/Payments'
 import Returns from './pages/Returns'
 import Expenses from './pages/Expenses'
@@ -89,6 +90,8 @@ function App() {
                 <Route element={<RoleGuard roles={['Owner', 'Admin']} />}>
                   <Route path="customers" element={<Customers />} />
                   <Route path="customers/:customerId" element={<CustomerDetails />} />
+                  <Route path="customers/:partyId/ledger" element={<PartyLedger type="customer" />} />
+                  <Route path="suppliers/:partyId/ledger" element={<PartyLedger type="supplier" />} />
                 </Route>
                 <Route path="suppliers" element={<Navigate to="/inventory/suppliers" replace />} />
                 <Route element={<RoleGuard roles={['Owner']} />}>

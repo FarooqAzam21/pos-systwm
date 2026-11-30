@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Mail, PencilLine, Phone, Plus, Search, Trash2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { inventoryService } from '../services/inventoryService'
 import { formatCurrency } from '../utils/formatters'
 
@@ -10,6 +11,7 @@ const emptyForm = {
   phone: '',
   address: '',
   tax_number: '',
+  opening_balance: '0',
   notes: '',
   is_active: true,
 }
@@ -129,6 +131,7 @@ export default function InventorySuppliers() {
                 Tax number
                 <input value={form.tax_number} onChange={(event) => setForm({ ...form, tax_number: event.target.value })} />
               </label>
+              {!editingId && <label>Opening balance<input type="number" min="0" step="0.01" value={form.opening_balance} onChange={(event) => setForm({ ...form, opening_balance: event.target.value })} /></label>}
               <label className="checkbox-row">
                 <input type="checkbox" checked={form.is_active} onChange={(event) => setForm({ ...form, is_active: event.target.checked })} />
                 Active
@@ -180,6 +183,7 @@ export default function InventorySuppliers() {
                   <td><span className={`tag ${item.is_active ? 'success' : 'muted'}`}>{item.is_active ? 'Active' : 'Inactive'}</span></td>
                   <td>
                     <div className="row-actions">
+                      <Link className="icon-button-inline" title="View supplier ledger" to={`/suppliers/${item.id}/ledger`}>Ledger</Link>
                       <button className="icon-button-inline" onClick={() => openEdit(item)}><PencilLine size={14} /></button>
                       <button className="icon-button-inline danger" onClick={() => toggleStatus(item)}><Trash2 size={14} /></button>
                     </div>

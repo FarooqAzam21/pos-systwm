@@ -27,7 +27,7 @@ export default function SaleDetails() {
   const [returning, setReturning] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [showPayment, setShowPayment] = useState(false)
-  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
   const [savingPayment, setSavingPayment] = useState(false)
 
   useEffect(() => {
@@ -68,7 +68,7 @@ export default function SaleDetails() {
       await commerceService.receiveSalePayment({ ...payment, sale_id: saleId })
       notify('Sale payment recorded.')
       setShowPayment(false)
-      setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+      setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
       setReload((value) => value + 1)
     } catch (error) {
       notify(getApiErrorMessage(error), 'error')

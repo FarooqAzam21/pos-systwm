@@ -27,6 +27,7 @@ class CustomerCreate(BaseModel):
     city: str | None = Field(default=None, max_length=120)
     tax_number: str | None = Field(default=None, max_length=80)
     credit_limit: Decimal = Field(default=0, ge=0, max_digits=12, decimal_places=2)
+    opening_balance: Decimal = Field(default=0, ge=0, max_digits=12, decimal_places=2)
     notes: str | None = None
 
     @field_validator("phone")
@@ -72,6 +73,7 @@ class CustomerRead(BaseModel):
     city: str | None
     tax_number: str | None
     credit_limit: Decimal
+    opening_balance: Decimal = Decimal("0")
     current_balance: Decimal
     notes: str | None
     is_active: bool
@@ -114,9 +116,11 @@ class SaleItemInput(BaseModel):
     quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     discount: Decimal = Field(default=0, ge=0, max_digits=12, decimal_places=2)
     tax: Decimal = Field(default=0, ge=0, max_digits=12, decimal_places=2)
+    expected_unit_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
 
 
 class SaleCreate(BaseModel):
+    client_transaction_id: UUID | None = None
     customer_id: UUID | None = None
     new_customer: CustomerCreate | None = None
     discount: Decimal = Field(default=0, ge=0, max_digits=12, decimal_places=2)
@@ -132,6 +136,7 @@ class SaleCreate(BaseModel):
 
 class CustomerPaymentCreate(BaseModel):
     customer_id: UUID
+    idempotency_key: UUID
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     payment_method: PaymentMethod
     payment_date: datetime | None = None
@@ -141,6 +146,7 @@ class CustomerPaymentCreate(BaseModel):
 
 class SalePaymentCreate(BaseModel):
     sale_id: UUID
+    idempotency_key: UUID
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     payment_method: PaymentMethod
     payment_date: datetime | None = None
@@ -150,10 +156,63 @@ class SalePaymentCreate(BaseModel):
 
 class SupplierPaymentCreate(BaseModel):
     purchase_id: UUID
+    idempotency_key: UUID
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     payment_method: PaymentMethod
     payment_date: datetime | None = None
     reference_number: str | None = Field(default=None, max_length=100)
+    notes: str | None = None
+
+
+class PaymentAllocationInput(BaseModel):
+    invoice_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class PaymentAllocationBatch(BaseModel):
+    idempotency_key: UUID
+    allocations: list[PaymentAllocationInput] = Field(min_length=1)
+
+
+class PartyPaymentCreate(BaseModel):
+    party_type: str
+    party_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    payment_method: PaymentMethod
+    idempotency_key: UUID
+    payment_date: datetime | None = None
+    reference_number: str | None = Field(default=None, max_length=100)
+    notes: str | None = None
+    allocations: list[PaymentAllocationInput] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("party_type")
+    @classmethod
+    def validate_party_type(cls, value: str) -> str:
+        if value not in {"customer", "supplier"}:
+            raise ValueError("party_type must be customer or supplier")
+        return value
+
+
+class PartyAdjustmentCreate(BaseModel):
+    party_type: str
+    party_id: UUID
+    direction: str
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    reason: str = Field(min_length=3, max_length=500)
+    reference: str | None = Field(default=None, max_length=100)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class PurchaseReturnItemInput(BaseModel):
+    purchase_item_id: UUID
+    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class PurchaseReturnCreate(BaseModel):
+    items: list[PurchaseReturnItemInput] = Field(min_length=1)
     notes: str | None = None
 
 

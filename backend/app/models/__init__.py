@@ -4,7 +4,9 @@ from app.models.activation_request import ActivationRequest
 from app.models.category import Category
 from app.models.customer import Customer
 from app.models.expense import Expense, ExpenseCategory
-from app.models.payment import Payment, PaymentMethod, PaymentReferenceType, PaymentType
+from app.models.payment import Payment, PaymentAllocation, PaymentMethod, PaymentReferenceType, PaymentType
+from app.models.party_adjustment import PartyAdjustment
+from app.models.purchase_return import PurchaseReturn, PurchaseReturnItem
 from app.models.product import Product
 from app.models.purchase import Purchase, PurchaseItem, PurchasePaymentStatus
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
@@ -39,6 +41,10 @@ __all__ = [
     "SalePaymentStatus",
     "SaleStatus",
     "Payment",
+    "PaymentAllocation",
+    "PartyAdjustment",
+    "PurchaseReturn",
+    "PurchaseReturnItem",
     "PaymentType",
     "PaymentMethod",
     "PaymentReferenceType",

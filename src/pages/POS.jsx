@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Minus, Plus, Search, ShoppingCart, Trash2 } from 'lucide-react'
 import { commerceService } from '../services/commerceService'
@@ -6,8 +6,13 @@ import { inventoryService } from '../services/inventoryService'
 import { getApiErrorMessage } from '../services/api'
 import { useToast } from '../context/useToast'
 import { formatCurrency } from '../utils/formatters'
+import { cacheWorkspaceRecords, listWorkspaceRecords, storeWorkspaceRecord } from '../offline/database'
+import { syncWorkspaceSales } from '../offline/sync'
+import { useAuth } from '../context/useAuth'
+import ThermalReceipt from '../components/ThermalReceipt'
 
 const currency = formatCurrency
+const money = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100
 
 export default function POS() {
   const [query, setQuery] = useState('')
@@ -26,6 +31,11 @@ export default function POS() {
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [loading, setLoading] = useState(true)
   const [checkingOut, setCheckingOut] = useState(false)
+  const [online, setOnline] = useState(navigator.onLine)
+  const [localSales, setLocalSales] = useState([])
+  const [syncing, setSyncing] = useState(false)
+  const [receiptSale, setReceiptSale] = useState(null)
+  const { user } = useAuth()
   const { notify } = useToast()
   const navigate = useNavigate()
 
@@ -35,15 +45,51 @@ export default function POS() {
   }, [query])
 
   useEffect(() => {
+    const onlineChange = () => setOnline(navigator.onLine)
+    window.addEventListener('online', onlineChange)
+    window.addEventListener('offline', onlineChange)
+    return () => { window.removeEventListener('online', onlineChange); window.removeEventListener('offline', onlineChange) }
+  }, [])
+
+  const refreshLocalSales = useCallback(async () => {
+    if (user?.business_id) setLocalSales(await listWorkspaceRecords('sales', user.business_id).catch(() => []))
+  }, [user])
+
+  const syncNow = useCallback(async (force = false) => {
+    if (!user?.business_id) return
+    setSyncing(true)
+    try {
+      const result = await syncWorkspaceSales(user.business_id, { force })
+      await refreshLocalSales()
+      const updatedSales = await listWorkspaceRecords('sales', user.business_id).catch(() => [])
+      const retryAt = updatedSales.filter((sale) => sale.status === 'failed' && sale.nextRetryAt).map((sale) => Date.parse(sale.nextRetryAt)).sort((a, b) => a - b)[0]
+      if (retryAt && navigator.onLine) window.setTimeout(() => syncNow(false).catch(() => {}), Math.max(1000, retryAt - Date.now()))
+      if (result.failed) notify(`${result.synced} sales synced; ${result.failed} need attention.`, 'error')
+      else if (result.synced) notify(`${result.synced} pending sale${result.synced === 1 ? '' : 's'} synced.`)
+    } finally { setSyncing(false) }
+  }, [notify, refreshLocalSales, user?.business_id])
+
+  useEffect(() => {
+    refreshLocalSales()
+    const onUpdate = () => refreshLocalSales()
+    window.addEventListener('offline-sales-updated', onUpdate)
+    return () => window.removeEventListener('offline-sales-updated', onUpdate)
+  }, [refreshLocalSales, user?.business_id])
+
+  useEffect(() => {
     let active = true
-    inventoryService.getCategories().then((categoryList) => {
+    inventoryService.getCategories().then(async (categoryList) => {
+      await cacheWorkspaceRecords('categories', user?.business_id, categoryList)
       if (active) {
         setCategories(categoryList)
       }
-    }).catch((error) => notify(getApiErrorMessage(error), 'error'))
+    }).catch(async (error) => {
+      if (user?.business_id) setCategories(await listWorkspaceRecords('categories', user.business_id).catch(() => []))
+      if (navigator.onLine) notify(getApiErrorMessage(error), 'error')
+    })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [notify])
+  }, [notify, user?.business_id])
 
   useEffect(() => {
     const phone = newCustomer.phone.trim()
@@ -56,7 +102,18 @@ export default function POS() {
     const timer = window.setTimeout(async () => {
       setCustomerLookupLoading(true)
       try {
+        if (!navigator.onLine) {
+          const cached = user?.business_id ? await listWorkspaceRecords('customers', user.business_id) : []
+          const match = cached.find((customer) => customer.is_active && customer.phone?.replace(/\D/g, '') === digits)
+          if (active && match) {
+            setCustomerId(match.id)
+            setMatchedCustomer(match)
+            setNewCustomer((current) => ({ ...current, name: match.name }))
+          }
+          return
+        }
         const result = await commerceService.getCustomers({ search: phone, page: 1, limit: 50 })
+        await cacheWorkspaceRecords('customers', user?.business_id, result.items || [])
         const match = (result.items || []).find((customer) => (
           customer.is_active && customer.phone?.replace(/\D/g, '') === digits
         ))
@@ -75,22 +132,40 @@ export default function POS() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [newCustomer.phone])
+  }, [newCustomer.phone, user?.business_id])
 
   useEffect(() => {
     let active = true
-    inventoryService.getProducts({ search: debouncedQuery, category_id: categoryId || undefined, active_only: true, limit: 100 })
-      .then((data) => { if (active) setProducts((data.items || []).filter((product) => product.is_active)) })
-      .catch((error) => { if (active) notify(getApiErrorMessage(error), 'error') })
+    inventoryService.getProducts({ search: debouncedQuery, category_id: categoryId || undefined, active_only: true, limit: 200 })
+      .then(async (data) => {
+        const pendingSales = user?.business_id ? await listWorkspaceRecords('sales', user.business_id).catch(() => []) : []
+        const reserved = new Map()
+        for (const sale of pendingSales.filter((entry) => ['pending', 'syncing', 'failed'].includes(entry.status))) {
+          for (const item of sale.payload?.items || []) reserved.set(item.product_id, (reserved.get(item.product_id) || 0) + Number(item.quantity))
+        }
+        const items = (data.items || []).filter((product) => product.is_active).map((product) => ({
+          ...product,
+          current_stock: Math.max(0, Number(product.current_stock) - (reserved.get(product.id) || 0)),
+        }))
+        await cacheWorkspaceRecords('products', user?.business_id, items)
+        if (active) setProducts(items)
+      })
+      .catch(async (error) => {
+        if (!active) return
+        const cached = user?.business_id ? await listWorkspaceRecords('products', user.business_id).catch(() => []) : []
+        const term = debouncedQuery.toLowerCase()
+        setProducts(cached.filter((product) => product.is_active && (!categoryId || product.category_id === categoryId) && (!term || [product.name, product.sku, product.barcode].some((value) => value?.toLowerCase().includes(term)))))
+        if (navigator.onLine) notify(getApiErrorMessage(error), 'error')
+      })
     return () => { active = false }
-  }, [debouncedQuery, categoryId, notify])
+  }, [debouncedQuery, categoryId, notify, user?.business_id])
 
-  const subtotal = useMemo(() => cart.reduce((sum, item) => sum + Number(item.product.selling_price) * item.quantity, 0), [cart])
-  const lineDiscounts = useMemo(() => cart.reduce((sum, item) => sum + Number(item.discount || 0), 0), [cart])
-  const lineTaxes = useMemo(() => cart.reduce((sum, item) => sum + Number(item.tax || 0), 0), [cart])
-  const totalDiscount = Number(discount || 0) + lineDiscounts
-  const totalTax = Number(tax || 0) + lineTaxes
-  const total = Math.max(0, subtotal - totalDiscount + totalTax)
+  const subtotal = useMemo(() => money(cart.reduce((sum, item) => sum + money(Number(item.product.selling_price) * item.quantity), 0)), [cart])
+  const lineDiscounts = useMemo(() => money(cart.reduce((sum, item) => sum + money(item.discount || 0), 0)), [cart])
+  const lineTaxes = useMemo(() => money(cart.reduce((sum, item) => sum + money(item.tax || 0), 0)), [cart])
+  const totalDiscount = money(Number(discount || 0) + lineDiscounts)
+  const totalTax = money(Number(tax || 0) + lineTaxes)
+  const total = Math.max(0, money(subtotal - totalDiscount + totalTax))
 
   function addProduct(product) {
     if (Number(product.current_stock) <= 0) {
@@ -129,7 +204,12 @@ export default function POS() {
     }
     setCheckingOut(true)
     try {
-      const sale = await commerceService.createSale({
+      if (user?.role === 'Cashier' && (Number(discount) > 0 || cart.some((item) => Number(item.discount) > 0))) {
+        throw new Error('Cashier permissions do not allow discounts.')
+      }
+      const transactionId = crypto.randomUUID()
+      const payload = {
+        client_transaction_id: transactionId,
         customer_id: customerId || null,
         new_customer: customerId ? null : {
           name: newCustomer.name.trim(),
@@ -145,9 +225,45 @@ export default function POS() {
           quantity,
           discount: lineDiscount,
           tax: lineTax,
+          expected_unit_price: product.selling_price,
         })),
-      })
-      notify(`Sale ${sale.invoice_number} completed.`)
+      }
+      let sale
+      if (navigator.onLine) {
+        try { sale = await commerceService.createSale(payload) }
+        catch (error) {
+          if ((error.response && error.response.status < 500) || !user?.business_id) throw error
+          sale = null
+        }
+      }
+      if (!sale) {
+        if (paymentMethod !== 'cash' || Number(paid) < total) throw new Error('Offline checkout supports fully paid cash sales only.')
+        const offlineSale = {
+          id: transactionId, workspaceId: user.business_id, userId: user.id,
+          createdAt: new Date().toISOString(), status: 'pending', payload,
+          invoiceNumber: `OFF-${transactionId.slice(0, 8).toUpperCase()}`,
+          total, subtotal, discount: totalDiscount, tax: totalTax,
+          offline_pending: true,
+          items: cart.map(({ product, quantity, discount: lineDiscount, tax: lineTax }) => ({
+            id: `${transactionId}-${product.id}`,
+            product_id: product.id, product_name: product.name, sku: product.sku,
+            quantity, unit_price: product.selling_price, unit_cost: product.cost_price,
+            discount: lineDiscount, tax: lineTax,
+            line_total: money(Number(product.selling_price) * quantity - Number(lineDiscount || 0) + Number(lineTax || 0)),
+          })),
+        }
+        await storeWorkspaceRecord('sales', user.business_id, offlineSale)
+        for (const { product, quantity } of cart) {
+          await storeWorkspaceRecord('products', user.business_id, { ...product, current_stock: Number(product.current_stock) - quantity })
+        }
+        setProducts((current) => current.map((product) => {
+          const item = cart.find((line) => line.product.id === product.id)
+          return item ? { ...product, current_stock: Number(product.current_stock) - item.quantity } : product
+        }))
+        setReceiptSale({ ...offlineSale, sale_date: offlineSale.createdAt, customer_name: newCustomer.name, customer_phone: newCustomer.phone, cashier_name: user.name, paid_amount: total, outstanding_amount: 0, payments: [{ id: transactionId, payment_method: 'cash', amount: total }], returns: [] })
+        await refreshLocalSales()
+        notify('Sale saved on this device. Pending Sync.', 'success')
+      } else notify(`Sale ${sale.invoice_number} completed.`)
       setCart([])
       setCustomerId('')
       setMatchedCustomer(null)
@@ -155,9 +271,9 @@ export default function POS() {
       setDiscount('0')
       setTax('0')
       setPaid('0')
-      navigate(`/sales/${sale.id}`)
+      if (sale) navigate(`/sales/${sale.id}`)
     } catch (error) {
-      notify(getApiErrorMessage(error), 'error')
+      notify(error.response ? getApiErrorMessage(error) : (error.message || 'Could not safely save this sale locally.'), 'error')
     } finally {
       setCheckingOut(false)
     }
@@ -167,6 +283,9 @@ export default function POS() {
   return (
     <div className="commerce-page pos-page">
       <div className="page-heading"><div><span className="eyebrow">POINT OF SALE</span><h1>New sale</h1><p>Search by product name, SKU, or barcode and add items to the cart.</p></div></div>
+      <div className="panel" style={{ marginBottom: 16, padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderColor: online ? '#cfe8dc' : '#f2d7a2' }}><div><strong>{online ? 'Online' : 'Offline mode'}</strong><div className="muted">{online ? 'Cloud catalog and checkout available.' : 'Using cached inventory. Stock may be stale; offline sales are cash only.'}</div><small>{localSales.filter((sale) => sale.status !== 'synced').length} pending · {localSales.filter((sale) => sale.status === 'failed').length} need attention</small></div><button type="button" className="secondary-button" disabled={!online || syncing || !localSales.some((sale) => sale.status !== 'synced')} onClick={() => syncNow(true)}>{syncing ? 'Syncing…' : 'Sync sales'}</button></div>
+      {localSales.length > 0 && <section className="panel" style={{ marginBottom: 16, padding: '12px 16px' }}><strong>Recent device transactions</strong><div style={{ display: 'grid', gap: 6, marginTop: 8 }}>{localSales.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5).map((sale) => <div key={sale.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}><span>{sale.invoiceNumber} · {currency(sale.total)}</span><span>{sale.status === 'synced' ? 'Synced' : sale.status === 'failed' ? `Needs attention: ${sale.error}` : 'Pending Sync'}</span></div>)}</div></section>}
+      {receiptSale && <section className="thermal-preview-section panel" style={{ marginBottom: 16, padding: 16 }}><div className="thermal-preview-heading"><div><strong>Offline receipt · Pending Sync</strong></div><button type="button" className="secondary-button" onClick={() => window.print()}>Print 80mm receipt</button></div><div className="thermal-preview"><ThermalReceipt sale={receiptSale} business={null} cashierName={user?.name} amount={currency} /></div></section>}
       <div className="pos-layout">
         <section className="panel pos-catalog">
           <div className="pos-search-row"><div className="search-input"><Search size={15} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search product, SKU, barcode…" /></div>
@@ -179,6 +298,7 @@ export default function POS() {
               <strong>{currency(product.selling_price)}</strong><span className={stock > 0 ? 'stock-available' : 'stock-empty'}>{stock > 0 ? `${product.current_stock} in stock` : 'Out of stock'}</span>
             </button>
           })}</div>
+          {!online && <small style={{ display: 'block', padding: 12 }}>Showing last cached stock. Confirm availability before completing sales.</small>}
         </section>
         <form className="panel pos-cart" onSubmit={checkout}>
           <div className="pos-cart-heading"><div><h2><ShoppingCart size={17} />Cart</h2><span>{cart.reduce((sum, item) => sum + item.quantity, 0)} items</span></div><button type="button" className="ghost-button" disabled={!cart.length} onClick={() => setCart([])}>Clear</button></div>
@@ -208,6 +328,7 @@ export default function POS() {
               <label>Payment method<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}><option value="cash">Cash</option><option value="card">Card</option><option value="bank_transfer">Bank transfer</option><option value="mobile_wallet">Mobile wallet</option><option value="other">Other</option></select></label>
             </div>
           </div>
+          {!online && user?.role === 'Cashier' && <small>Cashier permissions do not allow discounts. Offline discounted sales are blocked.</small>}
           <div className="pos-totals"><div><span>Subtotal</span><strong>{currency(subtotal)}</strong></div><div><span>Discount</span><strong>−{currency(totalDiscount)}</strong></div><div><span>Tax</span><strong>{currency(totalTax)}</strong></div><div className="pos-grand-total"><span>Total due</span><strong>{currency(total)}</strong></div><div><span>Balance due</span><strong>{currency(Math.max(0, total - Number(paid || 0)))}</strong></div></div>
           <button className="primary-button pos-checkout-button" disabled={checkingOut || cart.length === 0}>{checkingOut ? 'Processing…' : 'Complete sale'}</button>
         </form>

@@ -1,0 +1,10 @@
+{
+  "name": "The Orvion POS",
+  "short_name": "Orvion POS",
+  "description": "Point of sale and inventory workspace",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f8fc",
+  "theme_color": "#283b91",
+  "icons": [{ "src": "/orvion-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

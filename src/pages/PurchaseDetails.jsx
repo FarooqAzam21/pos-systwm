@@ -1,19 +1,23 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, CreditCard } from 'lucide-react'
+import { ArrowLeft, CreditCard, RotateCcw } from 'lucide-react'
 import { commerceService } from '../services/commerceService'
 import { getApiErrorMessage } from '../services/api'
 import { useToast } from '../context/useToast'
 import { formatCurrency } from '../utils/formatters'
+import { useAuth } from '../context/useAuth'
 
 const amount = formatCurrency
 
 export default function PurchaseDetails() {
   const { purchaseId } = useParams()
+  const { user } = useAuth()
   const [purchase, setPurchase] = useState(null)
-  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
   const [showPayment, setShowPayment] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [showReturn, setShowReturn] = useState(false)
+  const [returnLines, setReturnLines] = useState({})
   const [reload, setReload] = useState(0)
   const { notify } = useToast()
 
@@ -32,7 +36,7 @@ export default function PurchaseDetails() {
       await commerceService.paySupplier({ ...payment, purchase_id: purchaseId })
       notify('Supplier payment recorded.')
       setShowPayment(false)
-      setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+      setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
       setReload((current) => current + 1)
     } catch (error) {
       notify(getApiErrorMessage(error), 'error')
@@ -41,13 +45,24 @@ export default function PurchaseDetails() {
     }
   }
 
+  async function submitReturn(event) {
+    event.preventDefault()
+    const items = Object.entries(returnLines).filter(([, quantity]) => Number(quantity) > 0).map(([purchase_item_id, quantity]) => ({ purchase_item_id, quantity }))
+    if (!items.length) return
+    try {
+      await commerceService.returnPurchase(purchaseId, { items })
+      setShowReturn(false); setReturnLines({}); setReload((current) => current + 1)
+      notify('Purchase return recorded and stock updated.')
+    } catch (error) { notify(getApiErrorMessage(error), 'error') }
+  }
+
   if (!purchase) return <div className="panel skeleton" style={{ minHeight: 260 }} />
 
   return (
     <div className="commerce-page">
       <div className="page-heading">
         <div><Link className="back-link" to="/purchases"><ArrowLeft size={14} />Purchases</Link><span className="eyebrow">PURCHASE DETAIL</span><h1>{purchase.invoice_number}</h1><p>{purchase.supplier_name} · {purchase.purchase_date}</p></div>
-        {Number(purchase.outstanding_amount) > 0 && <button className="primary-button" onClick={() => setShowPayment(true)}><CreditCard size={15} />Pay supplier</button>}
+        <div className="row-actions">{Number(purchase.outstanding_amount) > 0 && <button className="primary-button" onClick={() => setShowPayment(true)}><CreditCard size={15} />Pay supplier</button>}{['Owner', 'Admin'].includes(user?.role) && <button className="ghost-button" onClick={() => setShowReturn(true)}><RotateCcw size={15}/>Return products</button>}</div>
       </div>
       <section className="kpi-grid commerce-kpis">
         <article className="kpi-card"><div className="kpi-copy"><span>Total</span><strong>{amount(purchase.total_amount)}</strong></div></article>
@@ -81,6 +96,10 @@ export default function PurchaseDetails() {
           <label>Notes<textarea rows={2} value={payment.notes} onChange={(event) => setPayment({ ...payment, notes: event.target.value })} /></label>
           <div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setShowPayment(false)}>Cancel</button><button className="primary-button" disabled={saving}>{saving ? 'Recording…' : 'Record payment'}</button></div>
         </form>
+      </div></div>}
+      {showReturn && <div className="modal-backdrop" onClick={() => setShowReturn(false)}><div className="modal-card large" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-header"><h3>Return purchased products</h3><button className="ghost-button" onClick={() => setShowReturn(false)}>Close</button></div>
+        <form className="inventory-form" onSubmit={submitReturn}><div className="data-table"><table><thead><tr><th>Product</th><th>Purchased</th><th>Return quantity</th></tr></thead><tbody>{purchase.items.map((item) => <tr key={item.id}><td>{item.product_name}</td><td>{item.quantity}</td><td><input aria-label={`Return quantity for ${item.product_name}`} type="number" min="0" max={item.quantity} step="0.01" value={returnLines[item.id] || ''} onChange={(event) => setReturnLines({ ...returnLines, [item.id]: event.target.value })}/></td></tr>)}</tbody></table></div><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setShowReturn(false)}>Cancel</button><button className="primary-button">Record return</button></div></form>
       </div></div>}
     </div>
   )

@@ -13,8 +13,8 @@ from app.models.supplier import Supplier
 from app.models.product import Product
 from app.models.stock_movement import StockMovement
 from app.models.user import User, UserRole
-from app.schemas.commerce import PurchaseCreate
-from app.services.commerce import create_purchase
+from app.schemas.commerce import PurchaseCreate, PurchaseReturnCreate
+from app.services.commerce import create_purchase, create_purchase_return
 from app.services.audit import record_audit
 
 router = APIRouter(prefix="/purchases", tags=["Purchases"])
@@ -142,3 +142,15 @@ def get_purchase(purchase_id: UUID, user: User = Depends(require_permission(Perm
     if purchase is None:
         raise HTTPException(status_code=404, detail="Purchase not found")
     return purchase_read(db, purchase)
+
+
+@router.post("/{purchase_id}/returns", status_code=201)
+def add_purchase_return(purchase_id: UUID, payload: PurchaseReturnCreate, user: User = Depends(require_permission(Permission.FINANCIAL_WRITE)), db: Session = Depends(get_db)) -> dict:
+    try:
+        record = create_purchase_return(db, user, purchase_id, payload)
+        record_audit(db, user.business_id, user.id, "create", "purchase_return", record.id, f"Returned {record.amount} from purchase {purchase_id}")
+        db.commit()
+        return {"id": str(record.id), "purchase_id": str(record.purchase_id), "amount": str(record.amount), "supplier_credit": str(record.supplier_credit), "created_at": record.created_at}
+    except Exception:
+        db.rollback()
+        raise

@@ -12,6 +12,24 @@ export const commerceService = {
   async getCustomer(id) {
     return (await api.get(`/customers/${id}`)).data
   },
+  async getLedger(type, id, params = {}) {
+    return (await api.get(`/ledgers/${type}/${id}`, { params: cleanParams(params) })).data
+  },
+  async recordPartyPayment(payload) {
+    return (await api.post('/payments/party', payload)).data
+  },
+  async allocatePayment(paymentId, payload) {
+    return (await api.post(`/payments/${paymentId}/allocations`, payload)).data
+  },
+  async getPaymentVoucher(paymentId) {
+    return (await api.get(`/payments/${paymentId}/voucher`)).data
+  },
+  async createLedgerAdjustment(payload) {
+    return (await api.post('/ledgers/adjustments', payload)).data
+  },
+  async reverseLedgerAdjustment(id, reason) {
+    return (await api.post(`/ledgers/adjustments/${id}/reverse`, null, { params: { reason } })).data
+  },
   async createCustomer(payload) {
     return (await api.post('/customers', payload)).data
   },
@@ -35,6 +53,9 @@ export const commerceService = {
   },
   async paySupplier(payload) {
     return (await api.post('/payments/supplier', payload)).data
+  },
+  async returnPurchase(id, payload) {
+    return (await api.post(`/purchases/${id}/returns`, payload)).data
   },
   async createPurchase(payload) {
     return (await api.post('/purchases', payload)).data

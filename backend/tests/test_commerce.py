@@ -1,4 +1,5 @@
 from decimal import Decimal
+from uuid import uuid4
 
 
 def register(client, business_name, name, email):
@@ -100,6 +101,7 @@ def test_purchase_checkout_payment_return_and_dashboard(client):
         "purchase_id": purchase.json()["id"],
         "amount": "200",
         "payment_method": "bank_transfer",
+        "idempotency_key": str(uuid4()),
         "reference_number": "BANK-1",
     })
     assert supplier_payment.status_code == 201, supplier_payment.text
@@ -142,12 +144,15 @@ def test_purchase_checkout_payment_return_and_dashboard(client):
     assert invoice_pdf.content.startswith(b"%PDF-")
     assert len(invoice_pdf.content) > 1000
 
-    too_much_payment = client.post("/payments/customer", headers=auth, json={
-        "customer_id": customer_id, "amount": "101", "payment_method": "cash",
+    advance_payment = client.post("/payments/customer", headers=auth, json={
+        "customer_id": customer_id, "amount": "101", "payment_method": "cash", "idempotency_key": str(uuid4()),
     })
-    assert too_much_payment.status_code == 422
+    assert advance_payment.status_code == 201, advance_payment.text
+    customer_ledger = client.get(f"/ledgers/customer/{customer_id}", headers=auth).json()
+    assert customer_ledger["advances"]
+    assert Decimal(customer_ledger["advances"][0]["amount"]) == Decimal("1.00")
     receipt = client.post("/payments/customer", headers=auth, json={
-        "customer_id": customer_id, "amount": "100", "payment_method": "cash",
+        "customer_id": customer_id, "amount": "100", "payment_method": "cash", "idempotency_key": str(uuid4()),
     })
     assert receipt.status_code == 201, receipt.text
     assert Decimal(str(client.get(f"/customers/{customer_id}", headers=auth).json()["current_balance"])) == Decimal("0")
@@ -184,6 +189,36 @@ def test_purchase_checkout_payment_return_and_dashboard(client):
     assert Decimal(str(dashboard.json()["today"]["sales"])) == Decimal("150.00")
     assert Decimal(str(dashboard.json()["today"]["gross_profit"])) == Decimal("50.00")
     assert Decimal(str(dashboard.json()["top_products"][0]["revenue"])) == Decimal("150.00")
+
+
+def test_offline_sale_retry_is_idempotent_and_revalidates_price(client):
+    auth = headers(register(client, "Offline Retry Store", "Casey Owner", "offline-retry@commerce.test"))
+    supplier, product = create_inventory(client, auth)
+    product_id = product["id"]
+    purchase = client.post("/purchases", headers=auth, json={
+        "supplier_id": supplier["id"], "invoice_number": "OFFLINE-STOCK",
+        "items": [{"product_id": product_id, "quantity": "5", "unit_cost": "100"}],
+    })
+    assert purchase.status_code == 201, purchase.text
+    transaction_id = str(uuid4())
+    payload = {
+        "client_transaction_id": transaction_id,
+        "paid_amount": "150",
+        "items": [{"product_id": product_id, "quantity": "1", "expected_unit_price": "150"}],
+    }
+    first = client.post("/sales", headers=auth, json=payload)
+    retry = client.post("/sales", headers=auth, json=payload)
+    assert first.status_code == 201, first.text
+    assert retry.status_code == 201, retry.text
+    assert retry.json()["id"] == first.json()["id"]
+    assert Decimal(str(client.get(f"/products/{product_id}", headers=auth).json()["current_stock"])) == Decimal("4")
+
+    changed_price = client.post("/sales", headers=auth, json={
+        "paid_amount": "150",
+        "items": [{"product_id": product_id, "quantity": "1", "expected_unit_price": "140"}],
+    })
+    assert changed_price.status_code == 409
+    assert Decimal(str(client.get(f"/products/{product_id}", headers=auth).json()["current_stock"])) == Decimal("4")
 
 
 def test_purchase_weighted_average_and_failed_checkout_atomicity(client):
@@ -317,14 +352,14 @@ def test_customer_updates_and_financial_statuses(client):
     assert Decimal(str(client.get(f"/customers/{customer_id}", headers=auth).json()["current_balance"])) == Decimal("150.00")
 
     partial_payment = client.post("/payments/customer", headers=auth, json={
-        "customer_id": customer_id, "amount": "50", "payment_method": "cash",
+        "customer_id": customer_id, "amount": "50", "payment_method": "cash", "idempotency_key": str(uuid4()),
     })
     assert partial_payment.status_code == 201, partial_payment.text
     sale_after_partial = client.get(f"/sales/{unpaid_sale.json()['id']}", headers=auth).json()
     assert sale_after_partial["payment_status"] == "partial"
     assert Decimal(str(sale_after_partial["outstanding_amount"])) == Decimal("100.00")
     full_payment = client.post("/payments/customer", headers=auth, json={
-        "customer_id": customer_id, "amount": "100", "payment_method": "card",
+        "customer_id": customer_id, "amount": "100", "payment_method": "card", "idempotency_key": str(uuid4()),
     })
     assert full_payment.status_code == 201, full_payment.text
     assert client.get(f"/sales/{unpaid_sale.json()['id']}", headers=auth).json()["payment_status"] == "paid"
@@ -361,6 +396,7 @@ def test_commerce_records_are_tenant_isolated(client):
         "purchase_id": purchase["id"],
         "amount": "1",
         "payment_method": "cash",
+        "idempotency_key": str(uuid4()),
     })
     assert cross_tenant_supplier_payment.status_code == 404
     assert client.get(f"/inventory/{product['id']}/movements", headers=business_b).status_code == 404

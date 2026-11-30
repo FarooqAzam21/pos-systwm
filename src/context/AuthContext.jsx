@@ -4,6 +4,7 @@ import { authService } from '../services/authService'
 import { setAccessToken } from '../services/api'
 import { businessService } from '../services/businessService'
 import { CURRENCY_KEY } from '../utils/formatters'
+import { deleteOffline, getOfflineMeta, setOfflineMeta } from '../offline/database'
 
 const TOKEN_KEY = 'pos_access_token'
 
@@ -14,6 +15,7 @@ export function AuthProvider({ children }) {
   const logout = useCallback(() => {
     setAccessToken(null)
     localStorage.removeItem(TOKEN_KEY)
+    deleteOffline('meta', 'trusted-session').catch(() => {})
     setUser(null)
   }, [])
 
@@ -21,6 +23,7 @@ export function AuthProvider({ children }) {
     localStorage.setItem(TOKEN_KEY, session.access_token)
     setAccessToken(session.access_token)
     setUser(session.user)
+    setOfflineMeta('trusted-session', { user: session.user, expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000 }).catch(() => {})
   }, [])
 
   const updateAccount = useCallback(async (details) => {
@@ -41,11 +44,18 @@ export function AuthProvider({ children }) {
     }
     setAccessToken(token)
     authService.me()
-      .then(setUser)
+      .then((profile) => {
+        setUser(profile)
+        setOfflineMeta('trusted-session', { user: profile, expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000 }).catch(() => {})
+      })
       .catch((error) => {
         // Only discard a session when the server confirms it is invalid. A
         // timeout/network error during a Render cold start must not erase it.
         if (error.response?.status === 401) logout()
+        else getOfflineMeta('trusted-session').then((cached) => {
+          if (cached?.expiresAt > Date.now() && cached.user?.id) setUser(cached.user)
+          else logout()
+        }).catch(() => logout())
       })
       .finally(() => setLoading(false))
     return () => window.removeEventListener('auth:expired', onExpired)
@@ -56,7 +66,7 @@ export function AuthProvider({ children }) {
     businessService.get()
       .then((business) => localStorage.setItem(CURRENCY_KEY, business.currency || 'USD'))
       .catch(() => {})
-  }, [user?.id])
+  }, [user])
 
   const value = useMemo(() => ({
     user,

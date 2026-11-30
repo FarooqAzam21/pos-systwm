@@ -6,7 +6,7 @@ import { getApiErrorMessage } from '../services/api'
 import { useToast } from '../context/useToast'
 import { formatCurrency } from '../utils/formatters'
 
-const emptyForm = { name: '', phone: '', email: '', address: '', city: '', tax_number: '', credit_limit: '0', notes: '' }
+const emptyForm = { name: '', phone: '', email: '', address: '', city: '', tax_number: '', credit_limit: '0', opening_balance: '0', notes: '' }
 
 export default function Customers() {
   const [result, setResult] = useState({ items: [], total: 0 })
@@ -40,6 +40,7 @@ export default function Customers() {
       city: customer.city || '',
       tax_number: customer.tax_number || '',
       credit_limit: customer.credit_limit,
+      opening_balance: '0',
       notes: customer.notes || '',
     } : emptyForm)
     setShowForm(true)
@@ -50,6 +51,7 @@ export default function Customers() {
     setSaving(true)
     try {
       const payload = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, value === '' ? null : value]))
+      if (editing) delete payload.opening_balance
       if (editing) await commerceService.updateCustomer(editing.id, payload)
       else await commerceService.createCustomer(payload)
       notify(editing ? 'Customer updated.' : 'Customer created.')
@@ -114,6 +116,7 @@ export default function Customers() {
           <label>Address<input value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} /></label>
           <label>Tax number<input value={form.tax_number} onChange={(event) => setForm({ ...form, tax_number: event.target.value })} /></label>
           <label>Credit limit<input type="number" min="0" step="0.01" value={form.credit_limit} onChange={(event) => setForm({ ...form, credit_limit: event.target.value })} /></label>
+          {!editing && <label>Opening balance<input type="number" min="0" step="0.01" value={form.opening_balance} onChange={(event) => setForm({ ...form, opening_balance: event.target.value })} /></label>}
           <label className="span-2">Notes<textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></label>
           <div className="modal-actions span-2"><button type="button" className="ghost-button" onClick={() => setShowForm(false)}>Cancel</button><button className="primary-button" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Create customer'}</button></div>
         </form>

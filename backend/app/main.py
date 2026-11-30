@@ -58,6 +58,7 @@ from app.routers import (
     dashboard,
     expenses,
     inventory,
+    ledgers,
     payments,
     products,
     purchases,
@@ -107,6 +108,7 @@ app.include_router(purchases.router)
 app.include_router(purchase_orders.router)
 app.include_router(sales.router)
 app.include_router(payments.router)
+app.include_router(ledgers.router)
 app.include_router(expenses.router)
 app.include_router(audit_logs.router)
 app.include_router(dashboard.router)

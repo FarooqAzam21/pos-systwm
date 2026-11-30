@@ -27,6 +27,7 @@ class Sale(Base):
     __tablename__ = "sales"
     __table_args__ = (
         UniqueConstraint("business_id", "invoice_number", name="uq_sales_business_invoice"),
+        UniqueConstraint("business_id", "client_transaction_id", name="uq_sales_business_client_transaction"),
         Index("ix_sales_business_created_at", "business_id", "created_at"),
         Index("ix_sales_business_customer", "business_id", "customer_id"),
         CheckConstraint("total_amount >= 0 AND paid_amount >= 0 AND outstanding_amount >= 0", name="ck_sales_amounts_nonnegative"),
@@ -35,6 +36,7 @@ class Sale(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     business_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False, index=True)
     invoice_number: Mapped[str] = mapped_column(String(80), nullable=False)
+    client_transaction_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     customer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), index=True)
     sale_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)

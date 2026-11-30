@@ -18,6 +18,7 @@ from reportlab.lib.units import inch
 from reportlab.lib.utils import ImageReader
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.business import Business
@@ -285,6 +286,14 @@ def get_sales(
 
 @router.post("/sales", status_code=status.HTTP_201_CREATED)
 def create_sale(payload: SaleCreate, user: User = Depends(require_permission(Permission.SALES_CREATE)), db: Session = Depends(get_db)) -> dict:
+    if payload.client_transaction_id:
+        existing = db.scalar(select(Sale).where(
+            Sale.business_id == user.business_id,
+            Sale.client_transaction_id == payload.client_transaction_id,
+        ))
+        if existing:
+            result = sale_details(db, user.business_id, existing.id)
+            return remove_sale_cost_details(result) if user.role == UserRole.CASHIER else result
     if user.role == UserRole.CASHIER and (payload.discount > 0 or any(item.discount > 0 for item in payload.items)):
         raise HTTPException(status_code=403, detail="Cashiers cannot apply discounts")
     try:
@@ -297,6 +306,17 @@ def create_sale(payload: SaleCreate, user: User = Depends(require_permission(Per
         db.refresh(sale)
         result = sale_details(db, user.business_id, sale.id)
         return remove_sale_cost_details(result) if user.role == UserRole.CASHIER else result
+    except IntegrityError:
+        db.rollback()
+        if payload.client_transaction_id:
+            existing = db.scalar(select(Sale).where(
+                Sale.business_id == user.business_id,
+                Sale.client_transaction_id == payload.client_transaction_id,
+            ))
+            if existing:
+                result = sale_details(db, user.business_id, existing.id)
+                return remove_sale_cost_details(result) if user.role == UserRole.CASHIER else result
+        raise
     except Exception:
         db.rollback()
         raise

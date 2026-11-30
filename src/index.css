@@ -30,3 +30,10 @@ button { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .7; }
 a { color: inherit; text-decoration: none; }
 #root { min-height: 100vh; }
+
+@media print {
+  body.payment-voucher-open * { visibility: hidden !important; }
+  body.payment-voucher-open #payment-voucher,
+  body.payment-voucher-open #payment-voucher * { visibility: visible !important; }
+  body.payment-voucher-open #payment-voucher { position: fixed; inset: 12mm auto auto 12mm; width: 185mm; color: #111; background: #fff; }
+}

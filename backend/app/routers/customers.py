@@ -44,6 +44,8 @@ def list_customers(
 
 @router.post("", response_model=CustomerRead, status_code=status.HTTP_201_CREATED)
 def add_customer(payload: CustomerCreate, user: User = Depends(require_permission(Permission.CUSTOMER_WRITE)), db: Session = Depends(get_db)) -> Customer:
+    if (payload.opening_balance > 0 or payload.credit_limit > 0) and user.role not in {UserRole.OWNER, UserRole.ADMIN}:
+        raise HTTPException(status_code=403, detail="Only an owner or admin can set financial opening values")
     customer = create_customer(db, user.business_id, payload)
     record_audit(db, user.business_id, user.id, "create", "customer", customer.id, f"Created customer {customer.name}")
     db.commit()

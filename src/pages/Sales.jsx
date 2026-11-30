@@ -22,9 +22,10 @@ export default function Sales() {
   const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
   const [selectedSale, setSelectedSale] = useState(null)
-  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
   const [savingPayment, setSavingPayment] = useState(false)
   const [paymentReceipt, setPaymentReceipt] = useState(null)
+  const [paymentKeys, setPaymentKeys] = useState({})
   const { notify } = useToast()
   const { user } = useAuth()
   const canViewCosts = user?.role !== 'Cashier'
@@ -42,7 +43,9 @@ export default function Sales() {
   function openPayment(sale) {
     setPaymentReceipt(null)
     setSelectedSale(sale)
-    setPayment({ amount: String(sale.outstanding_amount), payment_method: 'cash', reference_number: '', notes: '' })
+    const key = paymentKeys[sale.id] || crypto.randomUUID()
+    setPaymentKeys({ ...paymentKeys, [sale.id]: key })
+    setPayment({ amount: String(sale.outstanding_amount), payment_method: 'cash', reference_number: '', notes: '', idempotency_key: key })
   }
 
   async function submitPayment(event) {
@@ -67,6 +70,7 @@ export default function Sales() {
         }
       const business = businessResult.status === 'fulfilled' ? businessResult.value : null
       setPaymentReceipt({ sale: freshSale, payment: recordedPayment, business })
+      setPaymentKeys((keys) => { const next = { ...keys }; delete next[selectedSale.id]; return next })
       setSelectedSale(null)
       setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
       setReload((value) => value + 1)

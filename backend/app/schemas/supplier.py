@@ -36,7 +36,7 @@ class SupplierBase(BaseModel):
 
 
 class SupplierCreate(SupplierBase):
-    pass
+    opening_balance: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
 
 
 class SupplierUpdate(SupplierBase):
@@ -60,6 +60,7 @@ class SupplierRead(BaseModel):
     address: str | None
     tax_number: str | None
     notes: str | None
+    opening_balance: Decimal = Decimal("0")
     is_active: bool
     outstanding_balance: Decimal = Decimal("0")
     created_at: datetime

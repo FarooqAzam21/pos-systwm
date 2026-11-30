@@ -26,6 +26,7 @@ export default function ThermalReceipt({ sale, business, cashierName, amount }) 
       </header>
 
       <div className="thermal-rule" />
+      {sale.offline_pending && <div className="thermal-receipt-kind">OFFLINE SALE · PENDING SYNC</div>}
       <section className="thermal-meta" aria-label="Transaction details">
         <div><span>Receipt</span><strong>{sale.invoice_number}</strong></div>
         <div><span>Date</span><strong>{date}</strong></div>

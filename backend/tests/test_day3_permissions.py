@@ -37,6 +37,10 @@ def test_cashier_management_permissions_and_dashboard(client):
     owner_headers = {"Authorization": f"Bearer {registered.json()['access_token']}"}
     cashier_headers = make_role_headers(client, owner_headers, UserRole.CASHIER)
     admin_headers = make_role_headers(client, owner_headers, UserRole.ADMIN)
+    manager_headers = make_role_headers(client, owner_headers, UserRole.MANAGER)
+
+    assert client.post("/customers", headers=cashier_headers, json={"name": "Unauthorized Balance", "opening_balance": "50"}).status_code == 403
+    assert client.post("/suppliers", headers=manager_headers, json={"name": "Unauthorized Supplier Balance", "opening_balance": "50"}).status_code == 403
 
     restricted_reads = (
         "/expenses",
@@ -88,6 +92,11 @@ def test_cashier_management_permissions_and_dashboard(client):
         "items": [{"product_id": product.json()["id"], "quantity": "1"}],
     })
     assert cashier_sale.status_code == 201, cashier_sale.text
+    opening_customer_sale = client.post("/sales", headers=cashier_headers, json={
+        "new_customer": {"name": "POS Financial Escalation", "opening_balance": "10"},
+        "items": [{"product_id": product.json()["id"], "quantity": "1"}],
+    })
+    assert opening_customer_sale.status_code == 403
     assert not {"cogs_amount", "gross_profit"} & set(cashier_sale.json())
     cashier_detail = client.get(f"/sales/{cashier_sale.json()['id']}", headers=cashier_headers)
     assert cashier_detail.status_code == 200

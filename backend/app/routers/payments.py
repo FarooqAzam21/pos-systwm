@@ -1,26 +1,88 @@
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.dependencies.auth import Permission, get_current_user, require_permission
-from app.models.payment import Payment
+from app.models.payment import Payment, PaymentAllocation
 from app.models.customer import Customer
 from app.models.purchase import Purchase
 from app.models.sale import Sale
 from app.models.supplier import Supplier
 from app.models.user import User, UserRole
 from app.models.user import User as Account
-from app.schemas.commerce import CustomerPaymentCreate, SalePaymentCreate, SupplierPaymentCreate
+from app.schemas.commerce import CustomerPaymentCreate, PartyPaymentCreate, PaymentAllocationBatch, SalePaymentCreate, SupplierPaymentCreate
 from app.schemas.commerce import PaymentRead
-from app.services.commerce import create_customer_payment, create_sale_payment, create_supplier_payment
+from app.services.commerce import allocate_payment_advance, create_customer_payment, create_party_payment, create_sale_payment, create_supplier_payment
 from app.services.audit import record_audit
 from app.services.dates import business_datetime_bounds
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
+
+
+def _payment_detail(db: Session, payment: Payment, business_id) -> dict:
+    allocations = db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == payment.id, PaymentAllocation.business_id == business_id)).all()
+    allocated = sum((item.amount for item in allocations), 0)
+    return {"id": payment.id, "party_type": "customer" if payment.customer_id else "supplier", "party_id": payment.customer_id or payment.supplier_id,
+        "amount": payment.amount, "allocated_amount": allocated, "advance_amount": payment.amount - allocated,
+        "payment_method": payment.payment_method.value, "payment_date": payment.payment_date, "reference_number": payment.reference_number,
+        "notes": payment.notes, "allocations": [{"id": item.id, "invoice_type": item.invoice_type, "invoice_id": item.invoice_id, "amount": item.amount} for item in allocations]}
+
+
+@router.post("/party", status_code=201)
+def receive_party_payment(payload: PartyPaymentCreate, user: User = Depends(require_permission(Permission.FINANCIAL_WRITE)), db: Session = Depends(get_db)) -> dict:
+    try:
+        existing = db.scalar(select(Payment).where(Payment.business_id == user.business_id, Payment.idempotency_key == payload.idempotency_key))
+        payment, _ = create_party_payment(db, user, payload)
+        if existing is None:
+            record_audit(db, user.business_id, user.id, "create", "party_payment", payment.id, f"Recorded {payload.party_type} payment of {payment.amount}")
+        db.commit()
+        db.refresh(payment)
+        return _payment_detail(db, payment, user.business_id)
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(select(Payment).where(Payment.business_id == user.business_id, Payment.idempotency_key == payload.idempotency_key))
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Payment could not be saved due to a conflicting request")
+        return _payment_detail(db, existing, user.business_id)
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.post("/{payment_id}/allocations")
+def allocate_advance(payment_id: UUID, payload: PaymentAllocationBatch, user: User = Depends(require_permission(Permission.FINANCIAL_WRITE)), db: Session = Depends(get_db)) -> dict:
+    try:
+        replay = db.scalar(select(PaymentAllocation.id).where(PaymentAllocation.payment_id == payment_id, PaymentAllocation.business_id == user.business_id, PaymentAllocation.allocation_key == payload.idempotency_key))
+        rows = allocate_payment_advance(db, user, payment_id, payload.idempotency_key, payload.allocations)
+        if replay is None:
+            record_audit(db, user.business_id, user.id, "allocate", "payment", payment_id, f"Allocated payment advance across {len(rows)} invoice(s)")
+        db.commit()
+        return {"payment_id": payment_id, "allocations": [{"invoice_type": row.invoice_type, "invoice_id": row.invoice_id, "amount": row.amount} for row in rows]}
+    except IntegrityError:
+        db.rollback()
+        rows = db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == payment_id, PaymentAllocation.business_id == user.business_id, PaymentAllocation.allocation_key == payload.idempotency_key)).all()
+        requested = {(str(row.invoice_id), Decimal(str(row.amount)).quantize(Decimal("0.01"))) for row in payload.allocations}
+        saved = {(str(row.invoice_id), Decimal(str(row.amount)).quantize(Decimal("0.01"))) for row in rows}
+        if rows and requested == saved:
+            return {"payment_id": payment_id, "allocations": [{"invoice_type": row.invoice_type, "invoice_id": row.invoice_id, "amount": row.amount} for row in rows]}
+        raise HTTPException(status_code=409, detail="Allocation conflicts with a concurrent request")
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.get("/{payment_id}/voucher")
+def payment_voucher(payment_id: UUID, user: User = Depends(require_permission(Permission.FINANCIAL_READ)), db: Session = Depends(get_db)) -> dict:
+    payment = db.scalar(select(Payment).where(Payment.id == payment_id, Payment.business_id == user.business_id))
+    if payment is None:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    return _payment_detail(db, payment, user.business_id)
 
 
 @router.get("")
@@ -71,6 +133,17 @@ def list_payments(
                     Sale.business_id == user.business_id,
                 ))
                 invoice_number = sale.invoice_number if sale else None
+        if payment.supplier_id:
+            supplier_name = db.scalar(select(Supplier.name).where(Supplier.id == payment.supplier_id, Supplier.business_id == user.business_id))
+        allocations = db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == payment.id, PaymentAllocation.business_id == user.business_id)).all()
+        allocated_references = []
+        for allocation in allocations:
+            invoice_model = Purchase if allocation.invoice_type == "purchase" else Sale
+            invoice = db.scalar(select(invoice_model).where(invoice_model.id == allocation.invoice_id, invoice_model.business_id == user.business_id))
+            if invoice:
+                allocated_references.append(invoice.invoice_number)
+        if allocated_references:
+            invoice_number = ", ".join(allocated_references)
         results.append({
             "id": payment.id,
             "business_id": payment.business_id,
@@ -84,6 +157,7 @@ def list_payments(
                 Customer.business_id == user.business_id,
             )) if payment.customer_id else None,
             "supplier_name": supplier_name,
+            "advance_amount": payment.amount - sum((row.amount for row in allocations), 0),
             "amount": payment.amount,
             "payment_method": payment.payment_method.value,
             "payment_date": payment.payment_date,

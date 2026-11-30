@@ -12,7 +12,7 @@ export default function CustomerDetails() {
   const { customerId } = useParams()
   const [customer, setCustomer] = useState(null)
   const [showPayment, setShowPayment] = useState(false)
-  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+  const [payment, setPayment] = useState({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
   const [saving, setSaving] = useState(false)
   const [reload, setReload] = useState(0)
   const { notify } = useToast()
@@ -30,7 +30,7 @@ export default function CustomerDetails() {
       await commerceService.receiveCustomerPayment({ ...payment, customer_id: customerId })
       notify('Customer payment recorded.')
       setShowPayment(false)
-      setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '' })
+      setPayment({ amount: '', payment_method: 'cash', reference_number: '', notes: '', idempotency_key: crypto.randomUUID() })
       setReload((value) => value + 1)
     } catch (error) {
       notify(getApiErrorMessage(error), 'error')
@@ -43,7 +43,7 @@ export default function CustomerDetails() {
   return (
     <div className="commerce-page">
       <div className="page-heading"><div><Link className="back-link" to="/customers"><ArrowLeft size={14} />Customers</Link><span className="eyebrow">CUSTOMER ACCOUNT</span><h1>{customer.name}</h1><p>{[customer.phone, customer.email].filter(Boolean).join(' · ') || 'Customer details and transaction history'}</p></div>
-        {Number(customer.current_balance) > 0 && <button className="primary-button" onClick={() => setShowPayment(true)}><CreditCard size={15} />Receive payment</button>}
+        <button className="primary-button" onClick={() => setShowPayment(true)}><CreditCard size={15} />Receive payment</button>
       </div>
       <section className="kpi-grid commerce-kpis">
         <article className="kpi-card"><div className="kpi-copy"><span>Total purchases</span><strong>{currency(customer.total_purchases)}</strong></div></article>
@@ -51,6 +51,7 @@ export default function CustomerDetails() {
         <article className="kpi-card"><div className="kpi-copy"><span>Outstanding balance</span><strong>{currency(customer.current_balance)}</strong></div></article>
         <article className="kpi-card"><div className="kpi-copy"><span>Transactions</span><strong>{customer.transaction_count || 0}</strong></div></article>
       </section>
+      <div className="panel-heading"><div><h2>Account statement</h2><p>Chronological debits, payments, returns and running balance.</p></div><Link className="ghost-button" to={`/customers/${customerId}/ledger`}>View ledger</Link></div>
       <section className="panel commerce-panel">
         <div className="panel-heading"><div><h2>Sales history</h2><p>Recorded sales and remaining balances.</p></div></div>
         <div className="data-table"><table><thead><tr><th>Invoice</th><th>Date</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Payment</th><th>Sale status</th></tr></thead>

@@ -1,4 +1,5 @@
 from uuid import UUID
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
@@ -8,6 +9,8 @@ from app.database.session import get_db
 from app.dependencies.auth import Permission, require_permission
 from app.models.supplier import Supplier
 from app.models.purchase import Purchase
+from app.models.payment import Payment, PaymentAllocation, PaymentType
+from app.models.purchase_return import PurchaseReturn
 from app.models.user import User, UserRole
 from app.schemas.supplier import SupplierCreate, SupplierRead, SupplierUpdate
 from app.services.audit import record_audit
@@ -17,12 +20,16 @@ router = APIRouter(prefix="/suppliers", tags=["Suppliers"])
 
 def supplier_read(db: Session, supplier: Supplier, outstanding=None) -> dict:
     if outstanding is None:
-        outstanding = db.scalar(
+        invoices = db.scalar(
             select(func.coalesce(func.sum(Purchase.outstanding_amount), 0)).where(
                 Purchase.business_id == supplier.business_id,
                 Purchase.supplier_id == supplier.id,
             )
         ) or 0
+        payments = db.scalars(select(Payment).where(Payment.business_id == supplier.business_id, Payment.supplier_id == supplier.id, Payment.payment_type == PaymentType.OUTGOING)).all()
+        advances = sum((Decimal(payment.amount) - Decimal(db.scalar(select(func.coalesce(func.sum(PaymentAllocation.amount), 0)).where(PaymentAllocation.business_id == supplier.business_id, PaymentAllocation.payment_id == payment.id)) or 0) for payment in payments), Decimal("0"))
+        supplier_credits = db.scalar(select(func.coalesce(func.sum(PurchaseReturn.supplier_credit), 0)).join(Purchase, Purchase.id == PurchaseReturn.purchase_id).where(PurchaseReturn.business_id == supplier.business_id, Purchase.supplier_id == supplier.id)) or 0
+        outstanding = Decimal(supplier.opening_balance or 0) + Decimal(invoices) - advances - Decimal(supplier_credits)
     return {
         "id": supplier.id,
         "business_id": supplier.business_id,
@@ -32,6 +39,7 @@ def supplier_read(db: Session, supplier: Supplier, outstanding=None) -> dict:
         "phone": supplier.phone,
         "address": supplier.address,
         "tax_number": supplier.tax_number,
+        "opening_balance": supplier.opening_balance,
         "notes": supplier.notes,
         "is_active": supplier.is_active,
         "created_at": supplier.created_at,
@@ -50,17 +58,7 @@ def list_suppliers(
         .where(Supplier.business_id == user.business_id)
         .order_by(Supplier.name)
     ).all()
-    if not suppliers:
-        return []
-    balances = dict(db.execute(
-        select(Purchase.supplier_id, func.coalesce(func.sum(Purchase.outstanding_amount), 0))
-        .where(
-            Purchase.business_id == user.business_id,
-            Purchase.supplier_id.in_([supplier.id for supplier in suppliers]),
-        )
-        .group_by(Purchase.supplier_id)
-    ).all())
-    return [supplier_read(db, supplier, balances.get(supplier.id, 0)) for supplier in suppliers]
+    return [supplier_read(db, supplier) for supplier in suppliers]
 
 
 @router.get("/{supplier_id}", response_model=SupplierRead)
@@ -88,6 +86,8 @@ def create_supplier(
     user: User = Depends(require_permission(Permission.INVENTORY_MANAGE)),
     db: Session = Depends(get_db),
 ) -> Supplier:
+    if payload.opening_balance > 0 and user.role not in {UserRole.OWNER, UserRole.ADMIN}:
+        raise HTTPException(status_code=403, detail="Only an owner or admin can set a supplier opening balance")
     supplier = Supplier(
         business_id=user.business_id,
         name=payload.name.strip(),
@@ -96,6 +96,7 @@ def create_supplier(
         phone=payload.phone.strip() if payload.phone else None,
         address=payload.address.strip() if payload.address else None,
         tax_number=(payload.tax_number.strip() if payload.tax_number else None),
+        opening_balance=payload.opening_balance,
         notes=(payload.notes.strip() if payload.notes else None),
         is_active=payload.is_active,
     )

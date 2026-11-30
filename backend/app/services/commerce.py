@@ -8,15 +8,17 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.customer import Customer
 from app.models.business import Business
-from app.models.payment import Payment, PaymentMethod, PaymentReferenceType, PaymentType
+from app.models.payment import Payment, PaymentAllocation, PaymentMethod, PaymentReferenceType, PaymentType
+from app.models.party_adjustment import PartyAdjustment
 from app.models.product import Product
 from app.models.purchase import Purchase, PurchaseItem, PurchasePaymentStatus
+from app.models.purchase_return import PurchaseReturn, PurchaseReturnItem
 from app.models.sale import Sale, SaleItem, SalePaymentStatus, SaleStatus
 from app.models.sale_return import SaleReturn, SaleReturnItem
 from app.models.stock_movement import MovementType, StockMovement
 from app.models.supplier import Supplier
 from app.models.user import User
-from app.schemas.commerce import CustomerCreate, CustomerPaymentCreate, CustomerUpdate, PurchaseCreate, SaleCreate, SalePaymentCreate, SaleReturnCreate, SupplierPaymentCreate
+from app.schemas.commerce import CustomerCreate, CustomerPaymentCreate, CustomerUpdate, PartyAdjustmentCreate, PartyPaymentCreate, PurchaseCreate, PurchaseReturnCreate, SaleCreate, SalePaymentCreate, SaleReturnCreate, SupplierPaymentCreate
 from app.services.dates import business_datetime_bounds, get_business_timezone
 
 CENT = Decimal("0.01")
@@ -126,6 +128,8 @@ def serialize_return(record: SaleReturn) -> dict:
 
 
 def create_customer(db: Session, business_id, payload: CustomerCreate) -> Customer:
+    if Decimal(payload.credit_limit) > ZERO and Decimal(payload.opening_balance) > Decimal(payload.credit_limit):
+        raise HTTPException(status_code=422, detail="Opening balance exceeds the customer's credit limit")
     if payload.phone and db.scalar(select(Customer.id).where(
         Customer.business_id == business_id,
         Customer.phone == payload.phone,
@@ -140,6 +144,8 @@ def create_customer(db: Session, business_id, payload: CustomerCreate) -> Custom
         city=payload.city.strip() if payload.city else None,
         tax_number=payload.tax_number.strip() if payload.tax_number else None,
         credit_limit=money(payload.credit_limit),
+        opening_balance=money(payload.opening_balance),
+        current_balance=money(payload.opening_balance),
         notes=payload.notes.strip() if payload.notes else None,
     )
     db.add(customer)
@@ -275,17 +281,21 @@ def create_purchase(db: Session, user: User, payload: PurchaseCreate) -> Purchas
             created_by=user.id,
         ))
     if paid:
-        db.add(Payment(
+        payment = Payment(
             business_id=user.business_id,
             payment_type=PaymentType.OUTGOING,
             reference_type=PaymentReferenceType.PURCHASE,
             reference_id=str(purchase.id),
+            supplier_id=supplier.id,
             amount=paid,
             payment_method=payload.payment_method,
             reference_number=payload.reference_number,
             notes="Supplier payment",
             received_by=user.id,
-        ))
+        )
+        db.add(payment)
+        db.flush()
+        db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="purchase", invoice_id=purchase.id, amount=paid))
     db.flush()
     return purchase
 
@@ -295,6 +305,8 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
     if payload.customer_id and payload.new_customer:
         raise HTTPException(status_code=422, detail="Choose an existing customer or add a new customer, not both")
     if payload.new_customer:
+        if (payload.new_customer.opening_balance > ZERO or payload.new_customer.credit_limit > ZERO) and user.role.value not in {"Owner", "Admin"}:
+            raise HTTPException(status_code=403, detail="Only an owner or admin can set customer opening financial values")
         customer = create_customer(db, user.business_id, payload.new_customer)
     elif payload.customer_id:
         customer = db.scalar(
@@ -330,6 +342,8 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
         quantity = Decimal(row.quantity)
         grouped_quantities[product.id] = grouped_quantities.get(product.id, ZERO) + quantity
         unit_price = money(product.selling_price)
+        if row.expected_unit_price is not None and money(row.expected_unit_price) != unit_price:
+            raise HTTPException(status_code=409, detail=f"Price changed for {product.name}; review this pending sale before syncing")
         unit_cost = money(product.cost_price)
         gross = money(quantity * unit_price)
         line_discount = money(row.discount)
@@ -364,9 +378,19 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
     outstanding = money(total - paid)
     if outstanding > 0 and customer is None:
         raise HTTPException(status_code=422, detail="Select a customer for a sale with an outstanding balance")
+    advance_balance = ZERO
+    if customer:
+        existing_payments = db.scalars(select(Payment).where(Payment.business_id == user.business_id, Payment.customer_id == customer.id, Payment.payment_type == PaymentType.INCOMING)).all()
+        for existing_payment in existing_payments:
+            allocated_before = db.scalar(select(func.coalesce(func.sum(PaymentAllocation.amount), 0)).where(PaymentAllocation.business_id == user.business_id, PaymentAllocation.payment_id == existing_payment.id)) or ZERO
+            advance_balance += max(ZERO, Decimal(existing_payment.amount) - Decimal(allocated_before))
+    credit_exposure = money(Decimal(customer.current_balance) + max(ZERO, outstanding - advance_balance)) if customer else outstanding
+    if customer and Decimal(customer.credit_limit) > ZERO and credit_exposure > Decimal(customer.credit_limit):
+        raise HTTPException(status_code=422, detail="Sale would exceed the customer's credit limit")
 
     sale = Sale(
         business_id=user.business_id,
+        client_transaction_id=payload.client_transaction_id,
         invoice_number=f"{user.business.invoice_prefix}-{datetime.now(timezone.utc):%Y%m%d}-{uuid4().hex[:8].upper()}",
         customer_id=customer.id if customer else None,
         subtotal=subtotal,
@@ -415,7 +439,7 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
             created_by=user.id,
         ))
     if paid:
-        db.add(Payment(
+        payment = Payment(
             business_id=user.business_id,
             payment_type=PaymentType.INCOMING,
             reference_type=PaymentReferenceType.SALE,
@@ -426,67 +450,47 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
             reference_number=payload.reference_number,
             notes=payload.notes,
             received_by=user.id,
-        ))
+        )
+        db.add(payment)
+        db.flush()
+        db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="sale", invoice_id=sale.id, amount=paid))
     if customer and outstanding:
-        customer.current_balance = money(Decimal(customer.current_balance) + outstanding)
+        customer.current_balance = money(Decimal(customer.current_balance) + max(ZERO, outstanding - advance_balance))
     db.flush()
     return sale
 
 
 def create_customer_payment(db: Session, user: User, payload: CustomerPaymentCreate) -> list[Payment]:
-    customer = db.scalar(
-        select(Customer).where(
-            Customer.id == payload.customer_id,
-            Customer.business_id == user.business_id,
-            Customer.is_active.is_(True),
-        ).with_for_update()
-    )
+    replay = db.scalar(select(Payment).where(Payment.business_id == user.business_id, Payment.idempotency_key == payload.idempotency_key))
+    if replay:
+        if replay.customer_id != payload.customer_id or Decimal(replay.amount) != money(payload.amount):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for a different payment")
+        return [replay]
+    customer = db.scalar(select(Customer).where(Customer.id == payload.customer_id, Customer.business_id == user.business_id, Customer.is_active.is_(True)))
     if customer is None:
         raise not_found("Customer")
-    amount = money(payload.amount)
-    if amount > Decimal(customer.current_balance):
-        raise HTTPException(status_code=422, detail="Payment cannot exceed the customer's outstanding balance")
-    open_sales = db.scalars(
-        select(Sale).where(
-            Sale.business_id == user.business_id,
-            Sale.customer_id == customer.id,
-            Sale.outstanding_amount > 0,
-            Sale.status != SaleStatus.VOIDED,
-        ).order_by(Sale.sale_date, Sale.created_at).with_for_update()
-    ).all()
-    remaining = amount
-    payments = []
-    for sale in open_sales:
-        if remaining <= 0:
+    remaining = money(payload.amount)
+    allocations = []
+    for sale in db.scalars(select(Sale).where(Sale.business_id == user.business_id, Sale.customer_id == customer.id, Sale.outstanding_amount > 0, Sale.status != SaleStatus.VOIDED).order_by(Sale.sale_date, Sale.created_at)):
+        if remaining <= ZERO:
             break
-        allocation = min(remaining, Decimal(sale.outstanding_amount))
-        sale.paid_amount = money(Decimal(sale.paid_amount) + allocation)
-        sale.outstanding_amount = money(Decimal(sale.total_amount) - Decimal(sale.paid_amount))
-        sale.payment_status = payment_status(Decimal(sale.paid_amount), Decimal(sale.total_amount))
-        payment = Payment(
-            business_id=user.business_id,
-            payment_type=PaymentType.INCOMING,
-            reference_type=PaymentReferenceType.CUSTOMER_PAYMENT,
-            reference_id=str(sale.id),
-            customer_id=customer.id,
-            amount=allocation,
-            payment_method=payload.payment_method,
-            payment_date=payload.payment_date or datetime.now(timezone.utc),
-            reference_number=payload.reference_number,
-            notes=payload.notes,
-            received_by=user.id,
-        )
-        db.add(payment)
-        payments.append(payment)
-        remaining -= allocation
-    if remaining > 0:
-        raise HTTPException(status_code=409, detail="Customer balance does not match outstanding sale balances")
-    customer.current_balance = money(Decimal(customer.current_balance) - amount)
-    db.flush()
-    return payments
+        amount = min(remaining, Decimal(sale.outstanding_amount))
+        allocations.append({"invoice_id": sale.id, "amount": amount})
+        remaining = money(remaining - amount)
+    request = PartyPaymentCreate(party_type="customer", party_id=customer.id, amount=payload.amount,
+        payment_method=payload.payment_method, idempotency_key=payload.idempotency_key,
+        payment_date=payload.payment_date, reference_number=payload.reference_number,
+        notes=payload.notes, allocations=allocations)
+    payment, _ = create_party_payment(db, user, request)
+    return [payment]
 
 
 def create_sale_payment(db: Session, user: User, payload: SalePaymentCreate) -> Payment:
+    replay = db.scalar(select(Payment).where(Payment.business_id == user.business_id, Payment.idempotency_key == payload.idempotency_key))
+    if replay:
+        if replay.reference_id != str(payload.sale_id) or Decimal(replay.amount) != money(payload.amount):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for a different payment")
+        return replay
     sale_scope = select(Sale).where(
         Sale.id == payload.sale_id,
         Sale.business_id == user.business_id,
@@ -528,6 +532,7 @@ def create_sale_payment(db: Session, user: User, payload: SalePaymentCreate) -> 
         reference_type=PaymentReferenceType.SALE,
         reference_id=str(sale.id),
         customer_id=sale.customer_id,
+        idempotency_key=payload.idempotency_key,
         amount=amount,
         payment_method=payload.payment_method,
         payment_date=payload.payment_date or datetime.now(timezone.utc),
@@ -537,10 +542,17 @@ def create_sale_payment(db: Session, user: User, payload: SalePaymentCreate) -> 
     )
     db.add(payment)
     db.flush()
+    db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="sale", invoice_id=sale.id, amount=amount))
+    db.flush()
     return payment
 
 
 def create_supplier_payment(db: Session, user: User, payload: SupplierPaymentCreate) -> Payment:
+    replay = db.scalar(select(Payment).where(Payment.business_id == user.business_id, Payment.idempotency_key == payload.idempotency_key))
+    if replay:
+        if replay.reference_id != str(payload.purchase_id) or Decimal(replay.amount) != money(payload.amount):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for a different payment")
+        return replay
     purchase = db.scalar(
         select(Purchase)
         .where(Purchase.id == payload.purchase_id, Purchase.business_id == user.business_id)
@@ -561,6 +573,8 @@ def create_supplier_payment(db: Session, user: User, payload: SupplierPaymentCre
         payment_type=PaymentType.OUTGOING,
         reference_type=PaymentReferenceType.PURCHASE,
         reference_id=str(purchase.id),
+        supplier_id=purchase.supplier_id,
+        idempotency_key=payload.idempotency_key,
         amount=amount,
         payment_method=payload.payment_method,
         payment_date=payload.payment_date or datetime.now(timezone.utc),
@@ -570,7 +584,206 @@ def create_supplier_payment(db: Session, user: User, payload: SupplierPaymentCre
     )
     db.add(payment)
     db.flush()
+    db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="purchase", invoice_id=purchase.id, amount=amount))
+    db.flush()
     return payment
+
+
+def _party_invoice(db: Session, user: User, party_type: str, party_id, invoice_id):
+    if party_type == "customer":
+        invoice = db.scalar(select(Sale).where(Sale.id == invoice_id, Sale.business_id == user.business_id, Sale.customer_id == party_id).with_for_update())
+        if invoice is None or invoice.status == SaleStatus.VOIDED:
+            raise not_found("Customer invoice")
+        return invoice, "sale"
+    invoice = db.scalar(select(Purchase).where(Purchase.id == invoice_id, Purchase.business_id == user.business_id, Purchase.supplier_id == party_id).with_for_update())
+    if invoice is None:
+        raise not_found("Supplier invoice")
+    return invoice, "purchase"
+
+
+def _apply_payment_allocation(db: Session, user: User, payment: Payment, invoice, invoice_type: str, amount: Decimal, allocation_key=None, update_customer_balance: bool = True) -> PaymentAllocation:
+    outstanding = Decimal(invoice.outstanding_amount)
+    if amount <= ZERO or amount > outstanding:
+        raise HTTPException(status_code=422, detail="Allocation exceeds invoice outstanding balance")
+    invoice.paid_amount = money(Decimal(invoice.paid_amount) + amount)
+    invoice.outstanding_amount = money(outstanding - amount)
+    invoice.payment_status = payment_status(Decimal(invoice.paid_amount), Decimal(invoice.total_amount))
+    if update_customer_balance and invoice_type == "sale" and invoice.customer_id:
+        party = db.scalar(select(Customer).where(Customer.id == invoice.customer_id, Customer.business_id == user.business_id).with_for_update())
+        if party:
+            party.current_balance = money(max(ZERO, Decimal(party.current_balance) - amount))
+    allocation = PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type=invoice_type, invoice_id=invoice.id, allocation_key=allocation_key, amount=amount)
+    db.add(allocation)
+    return allocation
+
+
+def create_party_payment(db: Session, user: User, payload: PartyPaymentCreate) -> tuple[Payment, list[PaymentAllocation]]:
+    existing = db.scalar(select(Payment).where(Payment.business_id == user.business_id, Payment.idempotency_key == payload.idempotency_key).with_for_update())
+    if existing:
+        same_party = existing.customer_id == payload.party_id if payload.party_type == "customer" else existing.supplier_id == payload.party_id
+        if not same_party or Decimal(existing.amount) != money(payload.amount):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for a different payment")
+        allocations = db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == existing.id, PaymentAllocation.business_id == user.business_id, PaymentAllocation.allocation_key == payload.idempotency_key)).all()
+        requested = {(str(line.invoice_id), money(line.amount)) for line in payload.allocations}
+        saved = {(str(line.invoice_id), money(line.amount)) for line in allocations}
+        if requested != saved:
+            raise HTTPException(status_code=409, detail="Idempotency key was already used with different invoice allocations")
+        return existing, allocations
+    if payload.party_type == "customer":
+        party = db.scalar(select(Customer).where(Customer.id == payload.party_id, Customer.business_id == user.business_id, Customer.is_active.is_(True)).with_for_update())
+        if party is None:
+            raise not_found("Customer")
+        payment_type, ref_type, customer_id, supplier_id = PaymentType.INCOMING, PaymentReferenceType.CUSTOMER_PAYMENT, party.id, None
+    else:
+        party = db.scalar(select(Supplier).where(Supplier.id == payload.party_id, Supplier.business_id == user.business_id, Supplier.is_active.is_(True)).with_for_update())
+        if party is None:
+            raise not_found("Supplier")
+        payment_type, ref_type, customer_id, supplier_id = PaymentType.OUTGOING, PaymentReferenceType.SUPPLIER_PAYMENT, None, party.id
+    amount = money(payload.amount)
+    if sum((money(line.amount) for line in payload.allocations), ZERO) > amount:
+        raise HTTPException(status_code=422, detail="Allocations cannot exceed payment amount")
+    invoice_ids = [line.invoice_id for line in payload.allocations]
+    if len(invoice_ids) != len(set(invoice_ids)):
+        raise HTTPException(status_code=422, detail="An invoice may only appear once per payment")
+    payment = Payment(business_id=user.business_id, payment_type=payment_type, reference_type=ref_type,
+        reference_id=str(party.id), customer_id=customer_id, supplier_id=supplier_id,
+        idempotency_key=payload.idempotency_key, amount=amount, payment_method=payload.payment_method,
+        payment_date=payload.payment_date or datetime.now(timezone.utc), reference_number=payload.reference_number,
+        notes=payload.notes, received_by=user.id)
+    db.add(payment)
+    db.flush()
+    allocations = []
+    for line in payload.allocations:
+        invoice, invoice_type = _party_invoice(db, user, payload.party_type, party.id, line.invoice_id)
+        allocations.append(_apply_payment_allocation(db, user, payment, invoice, invoice_type, money(line.amount), payload.idempotency_key))
+    if payload.party_type == "customer":
+        unallocated = money(amount - sum((Decimal(row.amount) for row in allocations), ZERO))
+        if unallocated > ZERO:
+            party.current_balance = money(max(ZERO, Decimal(party.current_balance) - unallocated))
+    db.flush()
+    return payment, allocations
+
+
+def allocate_payment_advance(db: Session, user: User, payment_id, idempotency_key, allocations_payload) -> list[PaymentAllocation]:
+    payment = db.scalar(select(Payment).where(Payment.id == payment_id, Payment.business_id == user.business_id).with_for_update())
+    if payment is None:
+        raise not_found("Payment")
+    party_type = "customer" if payment.customer_id else "supplier" if payment.supplier_id else None
+    party_id = payment.customer_id or payment.supplier_id
+    if party_type is None:
+        raise HTTPException(status_code=409, detail="This payment cannot be allocated to a party invoice")
+    existing = db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == payment.id, PaymentAllocation.business_id == user.business_id).with_for_update()).all()
+    replay = [row for row in existing if row.allocation_key == idempotency_key]
+    if replay:
+        requested = {(str(row.invoice_id), money(row.amount)) for row in allocations_payload}
+        saved = {(str(row.invoice_id), money(row.amount)) for row in replay}
+        if requested == saved:
+            return replay
+        raise HTTPException(status_code=409, detail="Allocation key was already used with different invoice allocations")
+    available = money(Decimal(payment.amount) - sum((Decimal(row.amount) for row in existing), ZERO))
+    requested = sum((money(row.amount) for row in allocations_payload), ZERO)
+    if requested > available:
+        raise HTTPException(status_code=422, detail="Allocations exceed the available payment advance")
+    if len({row.invoice_id for row in allocations_payload}) != len(allocations_payload):
+        raise HTTPException(status_code=422, detail="An invoice may only appear once per allocation request")
+    results = []
+    for row in allocations_payload:
+        invoice, invoice_type = _party_invoice(db, user, party_type, party_id, row.invoice_id)
+        results.append(_apply_payment_allocation(db, user, payment, invoice, invoice_type, money(row.amount), idempotency_key, update_customer_balance=False))
+    db.flush()
+    return results
+
+
+def create_purchase_return(db: Session, user: User, purchase_id, payload: PurchaseReturnCreate) -> PurchaseReturn:
+    purchase = db.scalar(select(Purchase).where(Purchase.id == purchase_id, Purchase.business_id == user.business_id).with_for_update())
+    if purchase is None:
+        raise not_found("Purchase")
+    item_ids = [line.purchase_item_id for line in payload.items]
+    if len(item_ids) != len(set(item_ids)):
+        raise HTTPException(status_code=422, detail="Each purchase item may only appear once per return")
+    lines = db.scalars(select(PurchaseItem).where(PurchaseItem.purchase_id == purchase.id, PurchaseItem.business_id == user.business_id, PurchaseItem.id.in_(item_ids)).with_for_update()).all()
+    by_id = {line.id: line for line in lines}
+    if len(by_id) != len(item_ids):
+        raise not_found("Purchase item")
+    amount = ZERO
+    resolved = []
+    for request in payload.items:
+        line = by_id[request.purchase_item_id]
+        prior = db.scalar(select(func.coalesce(func.sum(PurchaseReturnItem.quantity), 0)).join(PurchaseReturn, PurchaseReturn.id == PurchaseReturnItem.return_id).where(PurchaseReturn.business_id == user.business_id, PurchaseReturn.purchase_id == purchase.id, PurchaseReturnItem.purchase_item_id == line.id)) or ZERO
+        quantity = Decimal(request.quantity)
+        if Decimal(prior) + quantity > Decimal(line.quantity):
+            raise HTTPException(status_code=422, detail="Return quantity exceeds the quantity purchased")
+        product = db.scalar(select(Product).where(Product.id == line.product_id, Product.business_id == user.business_id).with_for_update())
+        if product is None or Decimal(product.current_stock) < quantity:
+            raise HTTPException(status_code=409, detail="Returned quantity is no longer available in stock")
+        returned_before = db.scalar(select(func.coalesce(func.sum(PurchaseReturnItem.amount), 0)).where(PurchaseReturnItem.purchase_item_id == line.id, PurchaseReturnItem.business_id == user.business_id)) or ZERO
+        target = money(Decimal(line.total) if Decimal(prior) + quantity == Decimal(line.quantity) else Decimal(line.total) * (Decimal(prior) + quantity) / Decimal(line.quantity))
+        line_amount = money(target - Decimal(returned_before))
+        amount += line_amount
+        resolved.append((line, product, quantity, line_amount))
+    amount = money(amount)
+    if amount > Decimal(purchase.total_amount):
+        raise HTTPException(status_code=422, detail="Return amount exceeds the remaining purchase value")
+    if amount <= ZERO:
+        raise HTTPException(status_code=422, detail="Return must have a positive value")
+    credit = money(max(ZERO, amount - Decimal(purchase.outstanding_amount)))
+    record = PurchaseReturn(business_id=user.business_id, purchase_id=purchase.id, amount=amount, supplier_credit=credit, notes=payload.notes, created_by=user.id)
+    db.add(record)
+    db.flush()
+    for line, product, quantity, line_amount in resolved:
+        previous = Decimal(product.current_stock)
+        product.current_stock = previous - quantity
+        db.add(PurchaseReturnItem(business_id=user.business_id, return_id=record.id, purchase_item_id=line.id, quantity=quantity, amount=line_amount))
+        db.add(StockMovement(business_id=user.business_id, product_id=product.id, movement_type=MovementType.ADJUSTMENT_OUT, quantity=quantity, previous_stock=previous, new_stock=product.current_stock, unit_cost=line.unit_cost, reference_type="purchase_return", reference_id=str(record.id), notes=f"Return for purchase {purchase.invoice_number}", created_by=user.id))
+    purchase.total_amount = money(max(ZERO, Decimal(purchase.total_amount) - amount))
+    debt_reduction = min(amount, Decimal(purchase.outstanding_amount))
+    purchase.outstanding_amount = money(Decimal(purchase.outstanding_amount) - debt_reduction)
+    purchase.payment_status = payment_status(Decimal(purchase.paid_amount), Decimal(purchase.total_amount))
+    db.flush()
+    return record
+
+
+def create_party_adjustment(db: Session, user: User, payload: PartyAdjustmentCreate) -> PartyAdjustment:
+    if payload.party_type not in {"customer", "supplier"} or payload.direction not in {"debit", "credit"}:
+        raise HTTPException(status_code=422, detail="Invalid adjustment party or direction")
+    model = Customer if payload.party_type == "customer" else Supplier
+    party = db.scalar(select(model).where(model.id == payload.party_id, model.business_id == user.business_id).with_for_update())
+    if party is None:
+        raise not_found(payload.party_type.title())
+    record = PartyAdjustment(business_id=user.business_id, party_type=payload.party_type, party_id=party.id, direction=payload.direction,
+        amount=money(payload.amount), reason=payload.reason.strip(), reference=payload.reference, created_by=user.id)
+    if payload.party_type == "customer":
+        delta = money(payload.amount) * (1 if payload.direction == "debit" else -1)
+        next_balance = money(Decimal(party.current_balance) + delta)
+        if next_balance < ZERO:
+            raise HTTPException(status_code=422, detail="Credit adjustment exceeds the customer's outstanding balance")
+        if Decimal(party.credit_limit) > ZERO and next_balance > Decimal(party.credit_limit):
+            raise HTTPException(status_code=422, detail="Adjustment would exceed the customer's credit limit")
+        party.current_balance = next_balance
+    db.add(record)
+    db.flush()
+    return record
+
+
+def reverse_party_adjustment(db: Session, user: User, adjustment_id, reason: str) -> PartyAdjustment:
+    original = db.scalar(select(PartyAdjustment).where(PartyAdjustment.id == adjustment_id, PartyAdjustment.business_id == user.business_id).with_for_update())
+    if original is None:
+        raise not_found("Adjustment")
+    if original.reversal_of is not None or db.scalar(select(PartyAdjustment.id).where(PartyAdjustment.reversal_of == original.id)):
+        raise HTTPException(status_code=409, detail="Adjustment has already been reversed")
+    reversal = PartyAdjustment(business_id=user.business_id, party_type=original.party_type, party_id=original.party_id,
+        direction="credit" if original.direction == "debit" else "debit", amount=original.amount, reason=reason.strip(),
+        reference=original.reference, reversal_of=original.id, created_by=user.id)
+    if original.party_type == "customer":
+        customer = db.scalar(select(Customer).where(Customer.id == original.party_id, Customer.business_id == user.business_id).with_for_update())
+        if customer is None:
+            raise not_found("Customer")
+        delta = Decimal(original.amount) * (-1 if original.direction == "debit" else 1)
+        next_balance = money(Decimal(customer.current_balance) + delta)
+        customer.current_balance = max(ZERO, next_balance)
+    db.add(reversal)
+    db.flush()
+    return reversal
 
 
 def process_return(db: Session, user: User, sale_id, payload: SaleReturnCreate) -> SaleReturn:
