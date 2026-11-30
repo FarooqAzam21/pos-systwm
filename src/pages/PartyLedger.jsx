@@ -11,6 +11,8 @@ const blankPayment = () => ({ amount: '', payment_method: 'cash', reference_numb
 export default function PartyLedger({ type }) {
   const { partyId } = useParams()
   const [statement, setStatement] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [range, setRange] = useState({ start_date: '', end_date: '' })
   const [showPayment, setShowPayment] = useState(false)
   const [payment, setPayment] = useState(blankPayment)
@@ -24,8 +26,27 @@ export default function PartyLedger({ type }) {
   const [voucher, setVoucher] = useState(null)
   const [busy, setBusy] = useState(false)
   const { notify } = useToast()
-  const load = useCallback(() => commerceService.getLedger(type, partyId, range).then(setStatement).catch((error) => notify(getApiErrorMessage(error), 'error')),
-    [type, partyId, range, notify])
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      const data = await commerceService.getLedger(type, partyId, range)
+      setStatement({
+        ...data,
+        transactions: Array.isArray(data?.transactions) ? data.transactions : [],
+        outstanding_invoices: Array.isArray(data?.outstanding_invoices) ? data.outstanding_invoices : [],
+        advances: Array.isArray(data?.advances) ? data.advances : [],
+        allocation_history: Array.isArray(data?.allocation_history) ? data.allocation_history : [],
+        reconciliation: data?.reconciliation || { is_reconciled: false, difference: '0' },
+      })
+    } catch (error) {
+      const message = getApiErrorMessage(error)
+      setLoadError(message)
+      notify(message, 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [type, partyId, range, notify])
   useEffect(() => { load() }, [load])
   useEffect(() => {
     document.body.classList.toggle('payment-voucher-open', Boolean(voucher))
@@ -63,7 +84,8 @@ export default function PartyLedger({ type }) {
     try { await commerceService.reverseLedgerAdjustment(row.adjustment_id, 'Correction reversal'); await load(); notify('Reversal recorded.') }
     catch (error) { notify(getApiErrorMessage(error), 'error') }
   }
-  if (!statement) return <div className="panel skeleton" style={{ minHeight: 240 }} />
+  if (loading && !statement) return <div className="panel" role="status" style={{ minHeight: 240, display: 'grid', placeItems: 'center' }}>Loading {type} ledger…</div>
+  if (!statement) return <section className="panel" role="alert" style={{ minHeight: 240, display: 'grid', placeItems: 'center', gap: 12 }}><div>{loadError || `Could not load ${type} ledger.`}</div><button className="primary-button" onClick={load}>Retry</button></section>
   return <div className="commerce-page">
     <div className="page-heading"><div><Link className="back-link" to={type === 'customer' ? `/customers/${partyId}` : '/inventory/suppliers'}><ArrowLeft size={14} />Back</Link><span className="eyebrow">ACCOUNT STATEMENT</span><h1>{statement.party_name}</h1><p>{type === 'customer' ? 'Customer ledger' : 'Supplier ledger'} · Opening {formatCurrency(statement.opening_balance)}</p></div><div className="row-actions"><button className="primary-button" onClick={() => setShowPayment(true)}><CreditCard size={15}/>Record payment</button><button className="ghost-button" onClick={() => setShowAdjustment(true)}>Adjustment</button><button className="ghost-button" onClick={() => window.print()}><Printer size={15}/>Print</button><button className="ghost-button" onClick={exportCsv}><Download size={15}/>CSV</button></div></div>
     <section className="kpi-grid commerce-kpis"><article className="kpi-card"><div className="kpi-copy"><span>Current balance</span><strong>{formatCurrency(statement.current_balance)}</strong></div></article><article className="kpi-card"><div className="kpi-copy"><span>Opening balance</span><strong>{formatCurrency(statement.opening_balance)}</strong></div></article><article className="kpi-card"><div className="kpi-copy"><span>Open invoices</span><strong>{statement.outstanding_invoices.length}</strong></div></article><article className="kpi-card"><div className="kpi-copy"><span>Available advances</span><strong>{formatCurrency(statement.advances.reduce((sum, item) => sum + Number(item.amount), 0))}</strong></div></article><article className="kpi-card"><div className="kpi-copy"><span>Reconciliation</span><strong>{statement.reconciliation.is_reconciled ? 'Balanced' : `Difference ${formatCurrency(statement.reconciliation.difference)}`}</strong></div></article></section>
