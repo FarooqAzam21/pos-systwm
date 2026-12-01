@@ -307,7 +307,17 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
     if payload.new_customer:
         if (payload.new_customer.opening_balance > ZERO or payload.new_customer.credit_limit > ZERO) and user.role.value not in {"Owner", "Admin"}:
             raise HTTPException(status_code=403, detail="Only an owner or admin can set customer opening financial values")
-        customer = create_customer(db, user.business_id, payload.new_customer)
+        # Offline POS sales may be replayed after this customer was added online
+        # from another device. Resolve the exact phone match inside this business
+        # instead of rejecting the whole queued sale as a duplicate customer.
+        phone = payload.new_customer.phone.strip() if payload.new_customer.phone else None
+        customer = db.scalar(select(Customer).where(
+            Customer.business_id == user.business_id,
+            Customer.phone == phone,
+            Customer.is_active.is_(True),
+        ).with_for_update()) if phone else None
+        if customer is None:
+            customer = create_customer(db, user.business_id, payload.new_customer)
     elif payload.customer_id:
         customer = db.scalar(
             select(Customer).where(

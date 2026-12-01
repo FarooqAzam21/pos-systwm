@@ -221,6 +221,32 @@ def test_offline_sale_retry_is_idempotent_and_revalidates_price(client):
     assert Decimal(str(client.get(f"/products/{product_id}", headers=auth).json()["current_stock"])) == Decimal("4")
 
 
+def test_offline_sale_reuses_existing_customer_by_phone(client):
+    auth = headers(register(client, "Offline Customer Store", "Casey Owner", "offline-customer@commerce.test"))
+    supplier, product = create_inventory(client, auth)
+    purchase = client.post("/purchases", headers=auth, json={
+        "supplier_id": supplier["id"], "invoice_number": "OFFLINE-CUSTOMER-STOCK",
+        "items": [{"product_id": product["id"], "quantity": "2", "unit_cost": "100"}],
+    })
+    assert purchase.status_code == 201, purchase.text
+    existing_customer = client.post("/customers", headers=auth, json={
+        "name": "Customer Added Online", "phone": "0318-946-5018",
+    })
+    assert existing_customer.status_code == 201, existing_customer.text
+
+    sale = client.post("/sales", headers=auth, json={
+        "client_transaction_id": str(uuid4()),
+        "new_customer": {"name": "Customer Entered Offline", "phone": "03189465018"},
+        "paid_amount": "150",
+        "items": [{"product_id": product["id"], "quantity": "1", "expected_unit_price": "150"}],
+    })
+    assert sale.status_code == 201, sale.text
+    assert sale.json()["customer_id"] == existing_customer.json()["id"]
+    customers = client.get("/customers", headers=auth)
+    assert customers.status_code == 200, customers.text
+    assert customers.json()["total"] == 1
+
+
 def test_purchase_weighted_average_and_failed_checkout_atomicity(client):
     auth = headers(register(client, "Costing Store", "Morgan Owner", "morgan@costing.test"))
     supplier, product = create_inventory(client, auth)
