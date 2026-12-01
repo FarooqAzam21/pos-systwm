@@ -64,7 +64,11 @@ export default function POS() {
       const updatedSales = await listWorkspaceRecords('sales', user.business_id).catch(() => [])
       const retryAt = updatedSales.filter((sale) => sale.status === 'failed' && sale.nextRetryAt).map((sale) => Date.parse(sale.nextRetryAt)).sort((a, b) => a - b)[0]
       if (retryAt && navigator.onLine) window.setTimeout(() => syncNow(false).catch(() => {}), Math.max(1000, retryAt - Date.now()))
-      if (result.failed) notify(`${result.synced} sales synced; ${result.failed} need attention.`, 'error')
+      if (result.failed) {
+        const firstFailure = result.failures?.[0]
+        const reason = firstFailure ? ` ${firstFailure.invoiceNumber || 'Sale'}: ${firstFailure.reason}` : ''
+        notify(`${result.synced} sales synced; ${result.failed} need attention.${reason}`.slice(0, 260), 'error')
+      }
       else if (result.synced) notify(`${result.synced} pending sale${result.synced === 1 ? '' : 's'} synced.`)
     } finally { setSyncing(false) }
   }, [notify, refreshLocalSales, user?.business_id])
