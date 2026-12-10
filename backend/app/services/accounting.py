@@ -55,6 +55,10 @@ def ensure_defaults(db: Session, business_id, created_by, on_date: date) -> dict
         if db.scalar(select(AccountMapping.id).where(AccountMapping.business_id == business_id, AccountMapping.mapping_key == key)) is None:
             db.add(AccountMapping(business_id=business_id, mapping_key=key, account_id=account.id))
 
+    # SessionLocal disables autoflush. Flush seeded mappings before a caller
+    # queries for one (for example, the first sale in an existing business).
+    db.flush()
+
     period = db.scalars(select(AccountingPeriod).where(AccountingPeriod.business_id == business_id,
         AccountingPeriod.starts_on <= on_date, AccountingPeriod.ends_on >= on_date).with_for_update()).all()
     if not period:
