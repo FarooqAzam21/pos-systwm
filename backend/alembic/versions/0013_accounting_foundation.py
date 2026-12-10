@@ -12,8 +12,16 @@ down_revision = "0012_party_financial_records"
 branch_labels = None
 depends_on = None
 
-account_type = sa.Enum("asset", "liability", "equity", "revenue", "expense", name="account_type")
-journal_status = sa.Enum("draft", "posted", "reversed", name="journal_status")
+# Create the named PostgreSQL types explicitly with checkfirst below. Setting
+# create_type=False prevents SQLAlchemy's create_table hooks from trying to
+# create the same enum a second time when those enums are used by table columns.
+account_type = postgresql.ENUM(
+    "asset", "liability", "equity", "revenue", "expense",
+    name="account_type", create_type=False,
+)
+journal_status = postgresql.ENUM(
+    "draft", "posted", "reversed", name="journal_status", create_type=False,
+)
 
 
 def upgrade() -> None:
