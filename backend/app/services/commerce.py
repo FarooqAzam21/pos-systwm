@@ -295,7 +295,13 @@ def create_purchase(db: Session, user: User, payload: PurchaseCreate) -> Purchas
         )
         db.add(payment)
         db.flush()
-        db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="purchase", invoice_id=purchase.id, amount=paid))
+        allocation = PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="purchase", invoice_id=purchase.id, amount=paid)
+        db.add(allocation)
+        db.flush()
+    from app.services.accounting import post_payment, post_purchase
+    post_purchase(db, user, purchase, line_data)
+    if paid:
+        post_payment(db, user, payment, [allocation])
     db.flush()
     return purchase
 
@@ -448,6 +454,8 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
             notes=f"Sale {sale.invoice_number}",
             created_by=user.id,
         ))
+    from app.services.accounting import post_sale
+    post_sale(db, user, sale)
     if paid:
         payment = Payment(
             business_id=user.business_id,
@@ -463,7 +471,11 @@ def checkout(db: Session, user: User, payload: SaleCreate) -> Sale:
         )
         db.add(payment)
         db.flush()
-        db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="sale", invoice_id=sale.id, amount=paid))
+        allocation = PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="sale", invoice_id=sale.id, amount=paid)
+        db.add(allocation)
+        db.flush()
+        from app.services.accounting import post_payment
+        post_payment(db, user, payment, [allocation])
     if customer and outstanding:
         customer.current_balance = money(Decimal(customer.current_balance) + max(ZERO, outstanding - advance_balance))
     db.flush()
@@ -554,6 +566,8 @@ def create_sale_payment(db: Session, user: User, payload: SalePaymentCreate) -> 
     db.flush()
     db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="sale", invoice_id=sale.id, amount=amount))
     db.flush()
+    from app.services.accounting import post_payment
+    post_payment(db, user, payment, db.scalars(select(PaymentAllocation).where(PaymentAllocation.business_id == user.business_id, PaymentAllocation.payment_id == payment.id)).all())
     return payment
 
 
@@ -596,6 +610,8 @@ def create_supplier_payment(db: Session, user: User, payload: SupplierPaymentCre
     db.flush()
     db.add(PaymentAllocation(business_id=user.business_id, payment_id=payment.id, invoice_type="purchase", invoice_id=purchase.id, amount=amount))
     db.flush()
+    from app.services.accounting import post_payment
+    post_payment(db, user, payment, db.scalars(select(PaymentAllocation).where(PaymentAllocation.business_id == user.business_id, PaymentAllocation.payment_id == payment.id)).all())
     return payment
 
 
@@ -666,11 +682,9 @@ def create_party_payment(db: Session, user: User, payload: PartyPaymentCreate) -
     for line in payload.allocations:
         invoice, invoice_type = _party_invoice(db, user, payload.party_type, party.id, line.invoice_id)
         allocations.append(_apply_payment_allocation(db, user, payment, invoice, invoice_type, money(line.amount), payload.idempotency_key))
-    if payload.party_type == "customer":
-        unallocated = money(amount - sum((Decimal(row.amount) for row in allocations), ZERO))
-        if unallocated > ZERO:
-            party.current_balance = money(max(ZERO, Decimal(party.current_balance) - unallocated))
     db.flush()
+    from app.services.accounting import post_payment
+    post_payment(db, user, payment, allocations)
     return payment, allocations
 
 
@@ -699,8 +713,12 @@ def allocate_payment_advance(db: Session, user: User, payment_id, idempotency_ke
     results = []
     for row in allocations_payload:
         invoice, invoice_type = _party_invoice(db, user, party_type, party_id, row.invoice_id)
-        results.append(_apply_payment_allocation(db, user, payment, invoice, invoice_type, money(row.amount), idempotency_key, update_customer_balance=False))
+        allocation = _apply_payment_allocation(db, user, payment, invoice, invoice_type, money(row.amount), idempotency_key, update_customer_balance=False)
+        results.append(allocation)
     db.flush()
+    from app.services.accounting import post_later_advance_allocation
+    for allocation in results:
+        post_later_advance_allocation(db, user, payment, allocation)
     return results
 
 
@@ -749,6 +767,8 @@ def create_purchase_return(db: Session, user: User, purchase_id, payload: Purcha
     debt_reduction = min(amount, Decimal(purchase.outstanding_amount))
     purchase.outstanding_amount = money(Decimal(purchase.outstanding_amount) - debt_reduction)
     purchase.payment_status = payment_status(Decimal(purchase.paid_amount), Decimal(purchase.total_amount))
+    from app.services.accounting import post_purchase_return
+    post_purchase_return(db, user, record, purchase, resolved)
     db.flush()
     return record
 
@@ -974,6 +994,8 @@ def process_return(db: Session, user: User, sale_id, payload: SaleReturnCreate) 
             notes=f"Refund for {sale.invoice_number}",
             received_by=user.id,
         ))
+    from app.services.accounting import post_sale_return
+    post_sale_return(db, user, return_record, sale, return_lines, debt_reduction, cash_refund, payload.payment_method)
     db.flush()
     remaining = db.scalar(
         select(func.count()).select_from(SaleItem).where(

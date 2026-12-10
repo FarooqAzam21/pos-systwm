@@ -198,6 +198,8 @@ def create_expense(
     )
     db.add(expense)
     db.flush()
+    from app.services.accounting import post_expense
+    post_expense(db, user, expense)
     record_audit(db, user.business_id, user.id, "create", "expense", expense.id, f"Recorded expense {expense.description}")
     db.commit()
     db.refresh(expense)
@@ -232,6 +234,8 @@ def update_expense(
     ))
     if expense is None:
         raise HTTPException(status_code=404, detail="Expense not found")
+    from app.services.accounting import reverse_current_expense_posting
+    reverse_current_expense_posting(db, user, expense, "Expense record edited")
     values = payload.model_dump(exclude_unset=True)
     if "category_id" in values and values["category_id"] is not None:
         category = db.scalar(select(ExpenseCategory).where(
@@ -245,6 +249,8 @@ def update_expense(
         if isinstance(value, str):
             value = value.strip() or None
         setattr(expense, field, value)
+    from app.services.accounting import post_expense
+    post_expense(db, user, expense, revision=True)
     record_audit(db, user.business_id, user.id, "update", "expense", expense.id, f"Updated expense {expense.description}")
     db.commit()
     db.refresh(expense)
@@ -263,6 +269,8 @@ def delete_expense(
     ))
     if expense is None:
         raise HTTPException(status_code=404, detail="Expense not found")
+    from app.services.accounting import reverse_current_expense_posting
+    reverse_current_expense_posting(db, user, expense, "Expense record deleted")
     record_audit(db, user.business_id, user.id, "delete", "expense", expense.id, f"Deleted expense {expense.description}")
     db.delete(expense)
     db.commit()

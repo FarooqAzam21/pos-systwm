@@ -33,6 +33,8 @@ class Permission(StrEnum):
     BUSINESS_MANAGE = "business_manage"
     STAFF_MANAGE = "staff_manage"
     AUDIT_READ = "audit_read"
+    ACCOUNTING_READ = "accounting_read"
+    ACCOUNTING_WRITE = "accounting_write"
 
 
 # Explicit allow list; permissions not listed here are denied by default.

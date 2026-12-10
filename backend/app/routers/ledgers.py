@@ -127,6 +127,20 @@ def party_statement(party_type: str, party_id: UUID, start_date: date | None = N
 def add_adjustment(payload: PartyAdjustmentCreate, user: User = Depends(require_permission(Permission.FINANCIAL_WRITE)), db: Session = Depends(get_db)) -> dict:
     try:
         record = create_party_adjustment(db, user, payload)
+        from app.services.accounting import post_transaction
+        party_debit = payload.direction == "debit"
+        if payload.party_type == "customer":
+            entries = [
+                {"mapping": "accounts_receivable", "debit": record.amount if party_debit else 0, "credit": 0 if party_debit else record.amount, "party_type": "customer", "party_id": record.party_id},
+                {"mapping": "party_adjustments", "debit": 0 if party_debit else record.amount, "credit": record.amount if party_debit else 0},
+            ]
+        else:
+            entries = [
+                {"mapping": "accounts_payable", "debit": record.amount if party_debit else 0, "credit": 0 if party_debit else record.amount, "party_type": "supplier", "party_id": record.party_id},
+                {"mapping": "party_adjustments", "debit": 0 if party_debit else record.amount, "credit": record.amount if party_debit else 0},
+            ]
+        post_transaction(db, user.business_id, user.id, day=date.today(), source_type="party_adjustment",
+            source_id=record.id, description=f"Party adjustment {record.reason}", journal_type="general", lines=entries)
         record_audit(db, user.business_id, user.id, "create", "party_adjustment", record.id, f"{payload.direction} adjustment {record.amount}: {record.reason}")
         db.commit()
         return {"id": str(record.id), "party_type": record.party_type, "party_id": str(record.party_id), "direction": record.direction, "amount": str(record.amount), "reason": record.reason, "reference": record.reference}
@@ -139,6 +153,15 @@ def add_adjustment(payload: PartyAdjustmentCreate, user: User = Depends(require_
 def reverse_adjustment(adjustment_id: UUID, reason: str, user: User = Depends(require_permission(Permission.FINANCIAL_WRITE)), db: Session = Depends(get_db)) -> dict:
     try:
         record = reverse_party_adjustment(db, user, adjustment_id, reason)
+        original_journal = db.scalar(select(PartyAdjustment).where(PartyAdjustment.id == adjustment_id,
+            PartyAdjustment.business_id == user.business_id))
+        if original_journal:
+            from app.models.accounting import JournalEntry
+            from app.services.accounting import reverse_entry
+            accounting_entry = db.scalar(select(JournalEntry).where(JournalEntry.business_id == user.business_id,
+                JournalEntry.source_type == "party_adjustment", JournalEntry.source_id == str(adjustment_id)))
+            if accounting_entry:
+                reverse_entry(db, user, accounting_entry, reason)
         record_audit(db, user.business_id, user.id, "reverse", "party_adjustment", record.id, f"Reversed adjustment {adjustment_id}: {reason}")
         db.commit()
         return {"id": str(record.id), "reversal_of": str(record.reversal_of), "direction": record.direction, "amount": str(record.amount), "reason": record.reason}

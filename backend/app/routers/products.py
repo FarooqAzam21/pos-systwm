@@ -203,6 +203,9 @@ def create_product(
             created_by=user.id,
         )
         db.add(movement)
+        db.flush()
+        from app.services.accounting import post_stock_movement
+        post_stock_movement(db, user, movement, product.name)
     elif payload.opening_stock is not None and payload.opening_stock == 0:
         product.current_stock = Decimal("0")
     record_audit(

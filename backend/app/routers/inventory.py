@@ -226,9 +226,12 @@ def create_opening_stock(
     if payload.unit_cost is not None:
         product.cost_price = Decimal(str(payload.unit_cost))
     db.add(movement)
+    db.flush()
+    from app.services.accounting import post_stock_movement
+    post_stock_movement(db, user, movement, product.name)
     record_audit(
         db, user.business_id, user.id, "adjust", "stock",
-        product.id, f"Adjusted stock for {product.name} by {quantity * multiplier}",
+        product.id, f"Set opening stock for {product.name} to {quantity}",
     )
     db.commit()
     db.refresh(product)
@@ -295,6 +298,9 @@ def adjust_inventory(
         created_by=user.id,
     )
     db.add(movement)
+    db.flush()
+    from app.services.accounting import post_stock_movement
+    post_stock_movement(db, user, movement, product.name)
     db.commit()
     db.refresh(product)
     db.refresh(movement)

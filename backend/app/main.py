@@ -50,6 +50,7 @@ async def lifespan(application: FastAPI):
         if client is not None:
             client.close()
 from app.routers import (
+    accounting,
     audit_logs,
     auth,
     business,
@@ -109,6 +110,7 @@ app.include_router(purchase_orders.router)
 app.include_router(sales.router)
 app.include_router(payments.router)
 app.include_router(ledgers.router)
+app.include_router(accounting.router)
 app.include_router(expenses.router)
 app.include_router(audit_logs.router)
 app.include_router(dashboard.router)

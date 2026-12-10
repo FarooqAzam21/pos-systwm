@@ -29,6 +29,7 @@ import Returns from './pages/Returns'
 import Expenses from './pages/Expenses'
 import Reports from './pages/Reports'
 import AuditLogs from './pages/AuditLogs'
+import Accounting from './pages/Accounting'
 import Users from './pages/Users'
 import { ProtectedRoute, PublicRoute, RoleGuard } from './routes/RouteGuards'
 import { useAuth } from './context/useAuth'
@@ -58,6 +59,8 @@ function App() {
               <Route element={<DashboardLayout />}>
                 <Route element={<RoleGuard roles={['Owner', 'Admin']} redirectTo={(user) => user?.role === 'Cashier' ? '/pos' : '/inventory'} />}>
                   <Route path="dashboard" element={<Suspense fallback={<LoadingState label="Loading dashboard…" />}><Dashboard /></Suspense>} />
+                  <Route path="accounting" element={<Navigate to="/accounting/dashboard" replace />} />
+                  <Route path="accounting/:section" element={<Accounting />} />
                 </Route>
                 <Route path="settings" element={<Settings />} />
                 <Route element={<RoleGuard roles={['Owner', 'Admin', 'Cashier']} />}>

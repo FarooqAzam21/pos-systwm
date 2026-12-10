@@ -1,0 +1,28 @@
+import api from './api'
+
+export const accountingService = {
+  dashboard: async () => (await api.get('/accounting/dashboard')).data,
+  setup: async () => (await api.post('/accounting/setup')).data,
+  accounts: async () => (await api.get('/accounting/accounts')).data,
+  createAccount: async (payload) => (await api.post('/accounting/accounts', payload)).data,
+  updateAccount: async (id, payload) => (await api.patch(`/accounting/accounts/${id}`, payload)).data,
+  mappings: async () => (await api.get('/accounting/mappings')).data,
+  updateMapping: async (key, account_id) => (await api.put(`/accounting/mappings/${encodeURIComponent(key)}`, { account_id })).data,
+  periods: async () => (await api.get('/accounting/periods')).data,
+  createPeriod: async (payload) => (await api.post('/accounting/periods', payload)).data,
+  closePeriod: async (id) => (await api.post(`/accounting/periods/${id}/close`)).data,
+  journals: async () => (await api.get('/accounting/journals')).data,
+  createJournal: async (payload) => (await api.post('/accounting/journals', payload)).data,
+  postJournal: async (id) => (await api.post(`/accounting/journals/${id}/post`)).data,
+  reverseJournal: async (id) => (await api.post(`/accounting/journals/${id}/reverse`)).data,
+  trialBalance: async (params) => (await api.get('/accounting/trial-balance', { params })).data,
+  generalLedger: async (id, params) => (await api.get(`/accounting/general-ledger/${id}`, { params })).data,
+  openingBalances: async (payload) => (await api.post('/accounting/opening-balances', payload)).data,
+  profitAndLoss: async (params) => (await api.get('/accounting/reports/profit-and-loss', { params })).data,
+  balanceSheet: async (params) => (await api.get('/accounting/reports/balance-sheet', { params })).data,
+  cashFlow: async (params) => (await api.get('/accounting/reports/cash-flow', { params })).data,
+  receivablesAging: async (params) => (await api.get('/accounting/reports/receivables-aging', { params })).data,
+  payablesAging: async (params) => (await api.get('/accounting/reports/payables-aging', { params })).data,
+  inventoryValuation: async () => (await api.get('/accounting/reports/inventory-valuation')).data,
+  historicalPreview: async () => (await api.get('/accounting/historical/reconciliation-preview')).data,
+}

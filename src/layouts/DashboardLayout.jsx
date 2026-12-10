@@ -26,6 +26,7 @@ const links = [
   { label: 'Suppliers', to: '/suppliers', icon: Truck },
   { label: 'Expenses', to: '/expenses', icon: Wallet },
   { label: 'Payments', to: '/payments', icon: CreditCard },
+  { label: 'Accounting', to: '/accounting/dashboard', icon: CircleDollarSign },
   { label: 'Reports', to: '/reports', icon: ChartNoAxesColumn },
   { label: 'Settings', to: '/settings', icon: SettingsIcon },
   { label: 'Staff management', to: '/users', icon: Users },
@@ -75,7 +76,7 @@ export default function DashboardLayout() {
     if (['POS', 'Sales'].includes(label)) return ['Owner', 'Admin', 'Cashier'].includes(role)
     if (label === 'Customers') return ['Owner', 'Admin'].includes(role)
     if (['Purchases', 'Suppliers', 'Inventory'].includes(label)) return isInventoryManager
-    if (['Expenses', 'Payments', 'Returns', 'Reports'].includes(label)) return isAdmin
+    if (['Expenses', 'Payments', 'Returns', 'Reports', 'Accounting'].includes(label)) return isAdmin
     if (label === 'Staff management' || label === 'Audit logs') return isOwner
     return true
   })

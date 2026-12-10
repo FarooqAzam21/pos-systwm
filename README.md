@@ -98,6 +98,15 @@ Vite runs at `http://localhost:5173`. In Vercel, set `VITE_API_URL` to `https://
 - Payments: sale payments and FIFO allocation of customer receipts to open sales.
 - Returns: partial/full sale returns, inventory restoration, refunds, and return history.
 - Dashboard: live sales, COGS, gross profit, inventory value, product rankings, payment methods, recent transactions, and date filtering.
+- ERP accounting: mapped Chart of Accounts, periods, immutable double-entry journals, General Ledger, Trial Balance, opening balances, P&L, Balance Sheet, cash flow, aging, and stock valuation.
+
+### Accounting integration rules
+
+- Sales, sale returns, purchases, purchase returns, payments, expense entries/changes, stock openings, and inventory adjustments post journals in the same database transaction as their source operation. A posting or period validation error rolls back the source operation.
+- Journals use source type and source ID uniqueness. Offline POS replays return the existing sale; its original sale journal commits once with that sale.
+- Inventory uses the existing perpetual weighted-average unit cost: purchases update `Product.cost_price` using quantity-weighted input unit cost; sale COGS and inventory decrements use the sale-line unit cost; stock opening/adjustments use the recorded movement unit cost. Purchase discounts and input tax are recorded to their mapped accounts rather than silently folded into historical cost.
+- Default account mappings are generated per business. Owners/Admins can review and change mappings under Accounting → Account mappings. Posted entries are not changed when mappings change; corrections use reversal entries.
+- Existing production transactions are not backfilled automatically. Use the Accounting → Financial reports reconciliation preview, reconcile opening balances and subledgers, and stage any historical import separately before posting it.
 
 Sales analytics are based on recorded transactions; there are no seeded/demo products or sales.
 
