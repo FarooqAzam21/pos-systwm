@@ -151,8 +151,10 @@ export default function POS() {
           ...product,
           current_stock: Math.max(0, Number(product.current_stock) - (reserved.get(product.id) || 0)),
         }))
-        await cacheWorkspaceRecords('products', user?.business_id, items)
         if (active) setProducts(items)
+        // IndexedDB is only an offline convenience. A cache/quota/private-mode
+        // error must not discard a product list that the API already returned.
+        if (user?.business_id) cacheWorkspaceRecords('products', user.business_id, items).catch(() => {})
       })
       .catch(async (error) => {
         if (!active) return
@@ -162,7 +164,7 @@ export default function POS() {
         if (navigator.onLine) notify(getApiErrorMessage(error), 'error')
       })
     return () => { active = false }
-  }, [debouncedQuery, categoryId, notify, user?.business_id])
+  }, [debouncedQuery, categoryId, notify, online, user?.business_id])
 
   const subtotal = useMemo(() => money(cart.reduce((sum, item) => sum + money(Number(item.product.selling_price) * item.quantity), 0)), [cart])
   const lineDiscounts = useMemo(() => money(cart.reduce((sum, item) => sum + money(item.discount || 0), 0)), [cart])
